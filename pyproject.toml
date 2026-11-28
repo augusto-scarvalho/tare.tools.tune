@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Procedural game audio: creature voices, human speech (pt-BR, English), sound effects and music, deterministic and portable, with a Game Boy cry engine."
 readme = "README.md"
 license = "Apache-2.0"
-authors = [{name = "Augusto da Silva Carvalho", email = "ct.cmmdr@gmail.com"}]
+authors = [{name = "Augusto da Silva Carvalho", email = "augusto-scarvalho@users.noreply.github.com"}]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "scipy>=1.10"]
 keywords = ["procedural audio", "sound design", "game audio", "creature", "synthesizer", "speech synthesis", "tts"]
