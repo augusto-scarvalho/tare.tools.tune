@@ -4,7 +4,8 @@
 # folder: its thousand object files keep short relative paths, or linking it overflows a Linux command line).
 import os
 
-env = SConscript(os.path.join("godot-cpp", "SConstruct"))
+godot_cpp = os.environ.get("GODOT_CPP", "godot-cpp")
+env = SConscript(os.path.join(godot_cpp, "SConstruct"))
 env.Append(CPPPATH=["src", os.path.join("..", "include"), os.path.join("..", "third_party")],
            CPPDEFINES=["POCKETFFT_NO_MULTITHREADING", "TARE_TUNE_STATIC"])
 if env["platform"] != "windows" or env.get("use_mingw"):
