@@ -10,8 +10,41 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/vector2.hpp>
 
 namespace godot {
+
+namespace {
+
+String variant_to_json(const Variant &value) {
+    return value.get_type() == Variant::STRING ? String(value) : JSON::stringify(value, "", false, true);
+}
+
+Ref<AudioStreamWAV> samples_to_wav(const PackedFloat32Array &samples, int64_t sample_rate, bool looping = false) {
+    if (samples.is_empty()) return Ref<AudioStreamWAV>();
+    PackedByteArray data;
+    data.resize(samples.size() * 2);
+    uint8_t *w = data.ptrw();
+    for (int64_t k = 0; k < samples.size(); ++k) {
+        const auto v = static_cast<int16_t>(std::lrint(std::clamp(samples[k], -1.0f, 1.0f) * 32767.0f));
+        w[2 * k] = static_cast<uint8_t>(v & 0xFF);
+        w[2 * k + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    }
+    Ref<AudioStreamWAV> stream;
+    stream.instantiate();
+    stream->set_format(AudioStreamWAV::FORMAT_16_BITS);
+    stream->set_mix_rate(static_cast<int32_t>(sample_rate));
+    stream->set_stereo(false);
+    stream->set_data(data);
+    if (looping) {
+        stream->set_loop_mode(AudioStreamWAV::LOOP_FORWARD);
+        stream->set_loop_begin(0);
+        stream->set_loop_end(samples.size());
+    }
+    return stream;
+}
+
+}  // namespace
 
 // -- TareVoiceBank -------------------------------------------------------------------------------------------------
 
@@ -45,10 +78,10 @@ Error TareVoiceBank::load(const String &path) {
         const uint8_t *p = raw.ptr();
         if (name == "f0") {
             f0.resize(frames);
-            std::memcpy(f0.data(), p, frames * sizeof(float));       // little-endian float32, as written
+            std::memcpy(f0.data(), p, frames * sizeof(float));
         } else if (name == "env") {
             env.assign(p, p + size);
-            if (type == "uint8 delta")                               // each frame stored as its difference to the last
+            if (type == "uint8 delta")
                 for (int64_t k = bands; k < size; ++k) env[k] = static_cast<uint8_t>(env[k] + env[k - bands]);
         } else if (name == "ap") {
             ap.assign(p, p + size);
@@ -65,14 +98,45 @@ Error TareVoiceBank::load(const String &path) {
     return OK;
 }
 
+// -- TareBarkBank --------------------------------------------------------------------------------------------------
+
+void TareBarkBank::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("load", "path"), &TareBarkBank::load);
+    ClassDB::bind_method(D_METHOD("get_clip_count"), &TareBarkBank::get_clip_count);
+}
+
+TareBarkBank::~TareBarkBank() { tt_barks_free(barks_); }
+
+Error TareBarkBank::load(const String &path) {
+    const PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+    ERR_FAIL_COND_V_MSG(bytes.is_empty(), ERR_FILE_CANT_OPEN, String("Cannot open the bark bank ") + path);
+    tt_barks *loaded = tt_barks_load_memory(bytes.ptr(), static_cast<int32_t>(bytes.size()));
+    ERR_FAIL_NULL_V_MSG(loaded, ERR_INVALID_DATA,
+                        String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+    tt_barks_free(barks_);
+    barks_ = loaded;
+    return OK;
+}
+
+int64_t TareBarkBank::get_clip_count() const {
+    return barks_ ? tt_barks_count(barks_) : 0;
+}
+
 // -- TareSound -----------------------------------------------------------------------------------------------------
 
 void TareSound::_bind_methods() {
     ClassDB::bind_method(D_METHOD("add_bank", "bank"), &TareSound::add_bank);
+    ClassDB::bind_method(D_METHOD("set_bark_bank", "bank"), &TareSound::set_bark_bank);
     ClassDB::bind_method(D_METHOD("render_samples", "spec", "sample_rate", "knobs"), &TareSound::render_samples,
                          DEFVAL(48000), DEFVAL(Dictionary()));
     ClassDB::bind_method(D_METHOD("render", "spec", "sample_rate", "knobs"), &TareSound::render, DEFVAL(48000),
                          DEFVAL(Dictionary()));
+    ClassDB::bind_method(D_METHOD("render_babble_samples", "params", "sample_rate"),
+                         &TareSound::render_babble_samples, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_babble", "params", "sample_rate"), &TareSound::render_babble, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_bark_samples", "params", "sample_rate"),
+                         &TareSound::render_bark_samples, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_bark", "params", "sample_rate"), &TareSound::render_bark, DEFVAL(48000));
 }
 
 void TareSound::add_bank(const Ref<TareVoiceBank> &bank) {
@@ -80,14 +144,15 @@ void TareSound::add_bank(const Ref<TareVoiceBank> &bank) {
     banks_[bank->get_bank_name()] = bank;
 }
 
-static String spec_text(const Variant &spec) {
-    return spec.get_type() == Variant::STRING ? String(spec) : JSON::stringify(spec, "", false, true);
+void TareSound::set_bark_bank(const Ref<TareBarkBank> &bank) {
+    ERR_FAIL_COND_MSG(bank.is_null() || !bank->handle(), "Load the bark bank before setting it");
+    bark_bank_ = bank;
 }
 
 PackedFloat32Array TareSound::render_samples(const Variant &spec, int64_t sample_rate, const Dictionary &knobs) const {
     ERR_FAIL_COND_V_MSG(spec.get_type() != Variant::STRING && spec.get_type() != Variant::DICTIONARY,
                         PackedFloat32Array(), "A voice spec is its JSON text or the parsed Dictionary");
-    const CharString json = spec_text(spec).utf8();
+    const CharString json = variant_to_json(spec).utf8();
     const CharString knob_text = knobs.is_empty() ? CharString() : JSON::stringify(knobs, "", false, true).utf8();
     std::vector<const tt_bank *> handles;
     std::vector<CharString> names;
@@ -116,27 +181,175 @@ PackedFloat32Array TareSound::render_samples(const Variant &spec, int64_t sample
 
 Ref<AudioStreamWAV> TareSound::render(const Variant &spec, int64_t sample_rate, const Dictionary &knobs) const {
     const PackedFloat32Array samples = render_samples(spec, sample_rate, knobs);
-    PackedByteArray data;
-    data.resize(samples.size() * 2);
-    uint8_t *w = data.ptrw();
-    for (int64_t k = 0; k < samples.size(); ++k) {
-        const auto v = static_cast<int16_t>(std::lrint(std::clamp(samples[k], -1.0f, 1.0f) * 32767.0f));
-        w[2 * k] = static_cast<uint8_t>(v & 0xFF);
-        w[2 * k + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
-    }
-    Ref<AudioStreamWAV> stream;
-    stream.instantiate();
-    stream->set_format(AudioStreamWAV::FORMAT_16_BITS);
-    stream->set_mix_rate(static_cast<int32_t>(sample_rate));
-    stream->set_stereo(false);
-    stream->set_data(data);
-    const Dictionary fields = spec.get_type() == Variant::STRING ? Dictionary(JSON::parse_string(spec)) : Dictionary(spec);
-    if (static_cast<double>(fields.get("loop", 0.0)) > 0) {   // rendered as a seamless loop: play it as one
-        stream->set_loop_mode(AudioStreamWAV::LOOP_FORWARD);
-        stream->set_loop_begin(0);
-        stream->set_loop_end(samples.size());
-    }
-    return stream;
+    const Dictionary fields =
+        spec.get_type() == Variant::STRING ? Dictionary(JSON::parse_string(spec)) : Dictionary(spec);
+    return samples_to_wav(samples, sample_rate, static_cast<double>(fields.get("loop", 0.0)) > 0);
+}
+
+PackedFloat32Array TareSound::render_babble_samples(const Variant &params, int64_t sample_rate) const {
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        PackedFloat32Array(), "Babble params must be JSON text or a Dictionary");
+    const CharString json = variant_to_json(params).utf8();
+    float *out = nullptr;
+    int32_t n = 0;
+    const int32_t status = tt_render_babble(json.get_data(), static_cast<int32_t>(sample_rate), &out, &n);
+    ERR_FAIL_COND_V_MSG(status != 0, PackedFloat32Array(),
+                        String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+    PackedFloat32Array samples;
+    samples.resize(n);
+    std::memcpy(samples.ptrw(), out, static_cast<size_t>(n) * sizeof(float));
+    tt_free(out);
+    return samples;
+}
+
+Ref<AudioStreamWAV> TareSound::render_babble(const Variant &params, int64_t sample_rate) const {
+    return samples_to_wav(render_babble_samples(params, sample_rate), sample_rate, false);
+}
+
+PackedFloat32Array TareSound::render_bark_samples(const Variant &params, int64_t sample_rate) const {
+    ERR_FAIL_COND_V_MSG(bark_bank_.is_null() || !bark_bank_->handle(), PackedFloat32Array(),
+                        "Set a loaded TareBarkBank before rendering barks");
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        PackedFloat32Array(), "Bark params must be JSON text or a Dictionary");
+    const CharString json = variant_to_json(params).utf8();
+    float *out = nullptr;
+    int32_t n = 0;
+    const int32_t status =
+        tt_render_bark(bark_bank_->handle(), json.get_data(), static_cast<int32_t>(sample_rate), &out, &n);
+    ERR_FAIL_COND_V_MSG(status != 0, PackedFloat32Array(),
+                        String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+    PackedFloat32Array samples;
+    samples.resize(n);
+    std::memcpy(samples.ptrw(), out, static_cast<size_t>(n) * sizeof(float));
+    tt_free(out);
+    return samples;
+}
+
+Ref<AudioStreamWAV> TareSound::render_bark(const Variant &params, int64_t sample_rate) const {
+    return samples_to_wav(render_bark_samples(params, sample_rate), sample_rate, false);
+}
+
+// -- TareAmbientStream ---------------------------------------------------------------------------------------------
+
+void TareAmbientStream::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("configure", "seed", "sample_rate"), &TareAmbientStream::configure, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("reset", "seed"), &TareAmbientStream::reset);
+    ClassDB::bind_method(D_METHOD("set_params", "params"), &TareAmbientStream::set_params);
+    ClassDB::bind_method(D_METHOD("render_frames", "n_frames"), &TareAmbientStream::render_frames);
+    ClassDB::bind_method(D_METHOD("push_to_playback", "playback", "max_frames"),
+                         &TareAmbientStream::push_to_playback, DEFVAL(1024));
+    ClassDB::bind_method(D_METHOD("get_sample_rate"), &TareAmbientStream::get_sample_rate);
+}
+
+TareAmbientStream::~TareAmbientStream() { tt_ambient_free(stream_); }
+
+Error TareAmbientStream::configure(int64_t seed, int64_t sample_rate) {
+    tt_ambient *next = tt_ambient_new(static_cast<uint64_t>(seed), static_cast<int32_t>(sample_rate));
+    ERR_FAIL_NULL_V_MSG(next, ERR_INVALID_PARAMETER, "Failed to create TareAmbientStream");
+    tt_ambient_free(stream_);
+    stream_ = next;
+    sample_rate_ = static_cast<int32_t>(sample_rate);
+    return OK;
+}
+
+void TareAmbientStream::reset(int64_t seed) {
+    if (stream_) tt_ambient_reset(stream_, static_cast<uint64_t>(seed));
+}
+
+Error TareAmbientStream::set_params(const Variant &params) {
+    ERR_FAIL_NULL_V_MSG(stream_, ERR_UNCONFIGURED, "Call configure() before set_params()");
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        ERR_INVALID_PARAMETER, "Ambient params must be JSON text or a Dictionary");
+    const CharString json = variant_to_json(params).utf8();
+    return tt_ambient_set_params(stream_, json.get_data()) == 0 ? OK : ERR_INVALID_PARAMETER;
+}
+
+PackedVector2Array TareAmbientStream::render_frames(int64_t n_frames) {
+    ERR_FAIL_NULL_V_MSG(stream_, PackedVector2Array(), "Call configure() before render_frames()");
+    if (n_frames <= 0) return PackedVector2Array();
+    const size_t n = static_cast<size_t>(n_frames);
+    if (scratch_.size() < n * 2) scratch_.resize(n * 2);
+    if (tt_ambient_render_block(stream_, scratch_.data(), static_cast<int32_t>(n)) != 0) return PackedVector2Array();
+    PackedVector2Array out;
+    out.resize(static_cast<int64_t>(n));
+    Vector2 *w = out.ptrw();
+    for (size_t i = 0; i < n; ++i) w[i] = Vector2(scratch_[2 * i], scratch_[2 * i + 1]);
+    return out;
+}
+
+int64_t TareAmbientStream::push_to_playback(const Ref<AudioStreamGeneratorPlayback> &playback, int64_t max_frames) {
+    if (!stream_ || playback.is_null() || max_frames <= 0) return 0;
+    const int64_t avail = playback->get_frames_available();
+    const int64_t n = std::min(avail, max_frames);
+    if (n <= 0) return 0;
+    if (scratch_.size() < static_cast<size_t>(n * 2)) scratch_.resize(static_cast<size_t>(n * 2));
+    if (tt_ambient_render_block(stream_, scratch_.data(), static_cast<int32_t>(n)) != 0) return 0;
+    if (frame_buf_.size() != n) frame_buf_.resize(n);
+    Vector2 *w = frame_buf_.ptrw();
+    for (int64_t i = 0; i < n; ++i) w[i] = Vector2(scratch_[2 * i], scratch_[2 * i + 1]);
+    return playback->push_buffer(frame_buf_) ? n : 0;
+}
+
+// -- TareBardStream ------------------------------------------------------------------------------------------------
+
+void TareBardStream::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("configure_stream", "seed", "sample_rate"), &TareBardStream::configure_stream,
+                         DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("reset", "seed"), &TareBardStream::reset);
+    ClassDB::bind_method(D_METHOD("set_params", "params"), &TareBardStream::set_params);
+    ClassDB::bind_method(D_METHOD("render_frames", "n_frames"), &TareBardStream::render_frames);
+    ClassDB::bind_method(D_METHOD("push_to_playback", "playback", "max_frames"), &TareBardStream::push_to_playback,
+                         DEFVAL(1024));
+    ClassDB::bind_method(D_METHOD("get_sample_rate"), &TareBardStream::get_sample_rate);
+}
+
+TareBardStream::~TareBardStream() { tt_bard_free(stream_); }
+
+Error TareBardStream::configure_stream(int64_t seed, int64_t sample_rate) {
+    tt_bard *next = tt_bard_new(static_cast<uint64_t>(seed), static_cast<int32_t>(sample_rate));
+    ERR_FAIL_NULL_V_MSG(next, ERR_INVALID_PARAMETER, "Failed to create TareBardStream");
+    tt_bard_free(stream_);
+    stream_ = next;
+    sample_rate_ = static_cast<int32_t>(sample_rate);
+    return OK;
+}
+
+void TareBardStream::reset(int64_t seed) {
+    if (stream_) tt_bard_reset(stream_, static_cast<uint64_t>(seed));
+}
+
+Error TareBardStream::set_params(const Variant &params) {
+    ERR_FAIL_NULL_V_MSG(stream_, ERR_UNCONFIGURED, "Call configure_stream() before set_params()");
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        ERR_INVALID_PARAMETER, "Bard params must be JSON text or a Dictionary");
+    const CharString json = variant_to_json(params).utf8();
+    return tt_bard_configure(stream_, json.get_data()) == 0 ? OK : ERR_INVALID_PARAMETER;
+}
+
+PackedVector2Array TareBardStream::render_frames(int64_t n_frames) {
+    ERR_FAIL_NULL_V_MSG(stream_, PackedVector2Array(), "Call configure_stream() before render_frames()");
+    if (n_frames <= 0) return PackedVector2Array();
+    const size_t n = static_cast<size_t>(n_frames);
+    if (scratch_.size() < n * 2) scratch_.resize(n * 2);
+    if (tt_bard_render_block(stream_, scratch_.data(), static_cast<int32_t>(n)) != 0) return PackedVector2Array();
+    PackedVector2Array out;
+    out.resize(static_cast<int64_t>(n));
+    Vector2 *w = out.ptrw();
+    for (size_t i = 0; i < n; ++i) w[i] = Vector2(scratch_[2 * i], scratch_[2 * i + 1]);
+    return out;
+}
+
+int64_t TareBardStream::push_to_playback(const Ref<AudioStreamGeneratorPlayback> &playback, int64_t max_frames) {
+    if (!stream_ || playback.is_null() || max_frames <= 0) return 0;
+    const int64_t avail = playback->get_frames_available();
+    const int64_t n = std::min(avail, max_frames);
+    if (n <= 0) return 0;
+    if (scratch_.size() < static_cast<size_t>(n * 2)) scratch_.resize(static_cast<size_t>(n * 2));
+    if (tt_bard_render_block(stream_, scratch_.data(), static_cast<int32_t>(n)) != 0) return 0;
+    if (frame_buf_.size() != n) frame_buf_.resize(n);
+    Vector2 *w = frame_buf_.ptrw();
+    for (int64_t i = 0; i < n; ++i) w[i] = Vector2(scratch_[2 * i], scratch_[2 * i + 1]);
+    return playback->push_buffer(frame_buf_) ? n : 0;
 }
 
 }  // namespace godot

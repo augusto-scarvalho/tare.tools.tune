@@ -1,12 +1,18 @@
-// Godot classes over the native core: voice banks (.tvb) and the rendering of voice specs from tare.tools.tune.
+// Godot classes over the native core: voice banks (.tvb), bark banks (.tbb), voice/babble/bark rendering,
+// and continuous real-time stereo ambient + bard streams from tare.tools.tune.
 #pragma once
 
+#include <vector>
+
+#include <godot_cpp/classes/audio_stream_generator_playback.hpp>
 #include <godot_cpp/classes/audio_stream_wav.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
+#include "tare_stream.h"
 #include "tare_tune.h"
 
 namespace godot {
@@ -32,21 +38,85 @@ public:
     const tt_bank *handle() const { return bank_; }
 };
 
-// Renders voice specs from tare.tools.tune (Voice.to_json(): the JSON text, or parsed), with the banks it was given
-// for the spoken layers: any sound of the project, the same samples the Python renderer makes. `knobs` turns the
-// general knobs over it on the way ({"register": -1, "tempo": 1.5}...), as Python's Sfx(knobs=...) would.
+// A compact binary bark bank (.tbb) exported by tare.tools.tune.speech.tbb.
+class TareBarkBank : public RefCounted {
+    GDCLASS(TareBarkBank, RefCounted)
+
+    tt_barks *barks_ = nullptr;
+
+protected:
+    static void _bind_methods();
+
+public:
+    ~TareBarkBank() override;
+    Error load(const String &path);
+    int64_t get_clip_count() const;
+    const tt_barks *handle() const { return barks_; }
+};
+
+// Renders voice specs, real-time procedural babble, and vocoded emote barks from tare.tools.tune.
 class TareSound : public RefCounted {
     GDCLASS(TareSound, RefCounted)
 
     Dictionary banks_;   // name -> TareVoiceBank
+    Ref<TareBarkBank> bark_bank_;
 
 protected:
     static void _bind_methods();
 
 public:
     void add_bank(const Ref<TareVoiceBank> &bank);
+    void set_bark_bank(const Ref<TareBarkBank> &bank);
     PackedFloat32Array render_samples(const Variant &spec, int64_t sample_rate, const Dictionary &knobs) const;
     Ref<AudioStreamWAV> render(const Variant &spec, int64_t sample_rate, const Dictionary &knobs) const;
+    PackedFloat32Array render_babble_samples(const Variant &params, int64_t sample_rate) const;
+    Ref<AudioStreamWAV> render_babble(const Variant &params, int64_t sample_rate) const;
+    PackedFloat32Array render_bark_samples(const Variant &params, int64_t sample_rate) const;
+    Ref<AudioStreamWAV> render_bark(const Variant &params, int64_t sample_rate) const;
+};
+
+// Stateful block-streaming stereo ambient engine (wind, foliage, water, rain, fire, birds/danger, hearth, forge).
+class TareAmbientStream : public RefCounted {
+    GDCLASS(TareAmbientStream, RefCounted)
+
+    tt_ambient *stream_ = nullptr;
+    int32_t sample_rate_ = 48000;
+    std::vector<float> scratch_;
+    PackedVector2Array frame_buf_;
+
+protected:
+    static void _bind_methods();
+
+public:
+    ~TareAmbientStream() override;
+    Error configure(int64_t seed, int64_t sample_rate);
+    void reset(int64_t seed);
+    Error set_params(const Variant &params);
+    PackedVector2Array render_frames(int64_t n_frames);
+    int64_t push_to_playback(const Ref<AudioStreamGeneratorPlayback> &playback, int64_t max_frames);
+    int64_t get_sample_rate() const { return sample_rate_; }
+};
+
+// Stateful block-streaming lean 2-4 voice medieval procedural bard engine.
+class TareBardStream : public RefCounted {
+    GDCLASS(TareBardStream, RefCounted)
+
+    tt_bard *stream_ = nullptr;
+    int32_t sample_rate_ = 48000;
+    std::vector<float> scratch_;
+    PackedVector2Array frame_buf_;
+
+protected:
+    static void _bind_methods();
+
+public:
+    ~TareBardStream() override;
+    Error configure_stream(int64_t seed, int64_t sample_rate);
+    void reset(int64_t seed);
+    Error set_params(const Variant &params);
+    PackedVector2Array render_frames(int64_t n_frames);
+    int64_t push_to_playback(const Ref<AudioStreamGeneratorPlayback> &playback, int64_t max_frames);
+    int64_t get_sample_rate() const { return sample_rate_; }
 };
 
 }  // namespace godot

@@ -11,7 +11,10 @@ using namespace godot;
 static void initialize_tare_tune(ModuleInitializationLevel level) {
     if (level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
     GDREGISTER_CLASS(TareVoiceBank);
+    GDREGISTER_CLASS(TareBarkBank);
     GDREGISTER_CLASS(TareSound);
+    GDREGISTER_CLASS(TareAmbientStream);
+    GDREGISTER_CLASS(TareBardStream);
 }
 
 static void uninitialize_tare_tune(ModuleInitializationLevel) {}

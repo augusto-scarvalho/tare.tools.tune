@@ -50,13 +50,26 @@ TT_API int32_t tt_render_spoken(const tt_bank *bank, const double *pieces, int32
  * the spec first, as Python would: {"register": -1, "tempo": 1.5} (register, tempo, length, ring, brightness,
  * sparkle). Spoken layers find their voice bank by name in `names` (n_banks of them, with `banks`).
  * Returns 0 and a buffer of *n_out samples to release with tt_free; otherwise tt_last_error() says why:
- * 1 a bad argument or spec, 2 out of memory, 4 a layer this core does not render yet (chip programs, formant speech,
+ * 1 a bad argument or spec, 2 out of memory, 4 a layer this core does not render yet (chip programs,
  * vocoded clips), 5 a spoken layer whose bank was not given. */
 TT_API int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *const *banks,
                                const char *const *names, int32_t n_banks, int32_t sample_rate, float **out,
                                int32_t *n_out);
 
-/* Why the last tt_render_voice on this thread failed ("" if it did not). */
+/* UTF-8 JSON, mono float output at 8..192 kHz. Release successful renders with tt_free.
+ * Babble requires text, defaults to pt, gibberish, neutro and intensity 0.8.
+ * Bark requires kind, defaults to grunt and intensity 0.7. Both take seed and speaker. */
+TT_API int32_t tt_render_babble(const char *params_json, int32_t sample_rate, float **out, int32_t *n_out);
+
+/* TBB1 bank. The caller can release the source bytes immediately after loading. */
+typedef struct tt_barks tt_barks;
+TT_API tt_barks *tt_barks_load_memory(const uint8_t *data, int32_t size);
+TT_API void tt_barks_free(tt_barks *barks);
+TT_API int32_t tt_barks_count(const tt_barks *barks);
+TT_API int32_t tt_render_bark(const tt_barks *barks, const char *params_json, int32_t sample_rate,
+                              float **out, int32_t *n_out);
+
+/* Why the last voice, babble, or bark operation on this thread failed ("" on success). */
 TT_API const char *tt_last_error(void);
 
 TT_API void tt_free(void *buffer);

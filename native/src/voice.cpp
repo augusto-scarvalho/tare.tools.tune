@@ -13,8 +13,10 @@
 #include <vector>
 
 #include "json.hpp"
+#include "klatt.hpp"
 #include "pocketfft_hdronly.h"
 #include "rng.hpp"
+#include "speaker.hpp"
 #include "tare_tune.h"
 #include "vocoder.hpp"
 
@@ -760,9 +762,11 @@ void apply_knobs(Json &voice, const Json &knobs) {
     if (length != 1.0 && voice.number("loop", 0) != 0) voice.put("loop", Json::of(voice.number("loop", 0) * length));
 }
 
-thread_local std::string last_error;
-
 }  // namespace
+thread_local std::string last_error;
+void voice_highpass(std::vector<double> &audio, int sr) {
+    sosfilt(butter(2, 40 / (sr / 2.0), 0, 'h'), audio);
+}
 }  // namespace tune
 
 using namespace tune;
@@ -786,7 +790,7 @@ int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *cons
         if (format != "tare.tools.tune.voice" && format != "creaturesynth.voice")
             throw std::runtime_error("not a tare.tools.tune.voice document");
         if (voice.number("version", 8) > 8) throw std::runtime_error("the spec is newer than this core (version 8)");
-        for (const char *other : {"chips", "speech", "vocoded"})
+        for (const char *other : {"chips", "vocoded"})
             if (!voice.list(other).empty())
                 throw Unsupported(std::string("this core does not render ") + other + " layers yet");
         const Json *seed_v = voice.get("seed");
@@ -800,6 +804,16 @@ int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *cons
             const Spec s{syllables[i]};
             parts.emplace_back(start(s), syllable(s, sr, key(seed, "syllable", static_cast<uint64_t>(i))));
             duration = std::max(duration, s.num("start", 0) + s.num("dur", 0));
+        }
+        const auto &speech = voice.list("speech");
+        for (std::size_t i = 0; i < speech.size(); ++i) {
+            const Spec s{speech[i]};
+            const SpeechProgram program = read_speech(s.j);
+            const double at = s.num("start", 0);
+            if (at < 0 || (at + program.duration()) * sr > 24000000)
+                throw std::runtime_error("invalid speech timeline");
+            parts.emplace_back(start(s), render_speech(program, sr, key(seed, "speech", static_cast<uint64_t>(i))));
+            duration = std::max(duration, at + program.duration());
         }
         const auto &spoken = voice.list("spoken");
         for (std::size_t i = 0; i < spoken.size(); ++i) {
@@ -849,7 +863,7 @@ int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *cons
         Vec x(length, 0.0);
         for (const auto &[at, y] : parts)
             for (std::size_t i = 0; i < y.size(); ++i) x[at + i] += y[i];
-        sosfilt(butter(2, 40 / (sr / 2.0), 0, 'h'), x);
+        voice_highpass(x, sr);
         double p = peak(x) + 1e-12;
         for (double &v : x) v /= p;
         if (const double crush = voice.number("crush", 0)) {   // render._crush: hold every `hold` samples, fewer levels

@@ -7,6 +7,7 @@ Power is intensity (drizzle .. downpour, breeze .. gale); size is the space (big
 more reverberant). Forests and nights borrow their birds and crickets from the creature
 archetypes, so they sing with the same voices as the bestiary.
 """
+from .. import rng
 from ..archetypes import VOWELS
 from ..creature import Creature
 from ..spec import Modal, Noise, Scatter, Syllable, Voice
@@ -214,7 +215,9 @@ def ambience(fx: Fx):
         extra = {"space": 1.2, "wet": 0.15}
 
     elif st == "night":
-        cricket = Creature("insect", species=fx.sfx.species * 7 + 1, size=0.15, genes={"kind": 0.1})
+        species = fx.sfx.species
+        cricket = Creature("insect", species=species * 7 + 1 if isinstance(species, int) else rng.seed32("cricket", species),
+                           size=0.15, genes={"kind": 0.1})
         if loop:
             L = [band(250, 0.7, 0.05, (0.1, 0.4), "brown", "low"), band(3000, 0.5, 0.04, (0.1, 0.5)),
                  band(9500, 3.0, 0.35, (22.0, 0.9)), band(12000, 4.0, 0.2, (35.0, 0.9)),   # far insects trilling
