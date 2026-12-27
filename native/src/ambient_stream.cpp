@@ -39,6 +39,12 @@ tt_ambient::tt_ambient(uint64_t seed, int sr)
     ember = pole(110);
     phase1 = random01(rng) * tau;
     phase2 = random01(rng) * tau;
+    cricket[0].wait = .25f + .5f * random01(bird_rng);
+    cricket[1].wait = .75f + .6f * random01(bird_rng);
+    cricket[0].pan = -.38f;
+    cricket[1].pan = .41f;
+    cricket[0].pitch = 3820.f * tau / rate;
+    cricket[1].pitch = 4190.f * tau / rate;
     gain[Cutoff] = pole(18000);
     gain[Output] = .7f;
 }
@@ -54,7 +60,7 @@ void tt_ambient::Modes::start(int i, float hz, float decay, float gain, float pa
 }
 
 inline void tt_ambient::Modes::mix(float &l, float &r, const Levels &levels) {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < N; ++i) {
         float v = a[i] * y[i] + b[i] * z[i];
         z[i] = y[i];
         y[i] = v;
@@ -65,8 +71,43 @@ inline void tt_ambient::Modes::mix(float &l, float &r, const Levels &levels) {
     }
     const auto &p = levels.value;
     float metal = p[Forge] * (y[5] + y[6]);
-    l = l * p[Water] + p[Fire] * left[4] * y[4] + left[5] * metal + p[Room] * left[7] * y[7];
-    r = r * p[Water] + p[Fire] * right[4] * y[4] + right[5] * metal + p[Room] * right[7] * y[7];
+    float mug = p[TavernClink] * (y[10] + .62f * y[11]);
+    l = l * p[Water] + p[Fire] * left[4] * y[4] + left[5] * metal + p[Room] * left[7] * y[7]
+        + p[CaveDrip] * left[8] * y[8] + p[Lava] * left[9] * y[9] + left[10] * mug;
+    r = r * p[Water] + p[Fire] * right[4] * y[4] + right[5] * metal + p[Room] * right[7] * y[7]
+        + p[CaveDrip] * right[8] * y[8] + p[Lava] * right[9] * y[9] + right[10] * mug;
+}
+
+void tt_ambient::step_crickets(float activity, float &cl, float &cr) {
+    cl = cr = 0;
+    if (activity < 1e-4f) {
+        cricket[0].pulses = cricket[1].pulses = 0;
+        return;
+    }
+    auto u = [&] { return random01(bird_rng); };
+    for (int k = 0; k < 2; ++k) {
+        auto &ck = cricket[k];
+        ck.wait -= dt;
+        if (ck.wait <= 0) {
+            if (!ck.pulses) {
+                ck.pulses = 3 + int(2 * u());
+                ck.pitch = ((k == 0 ? 3780.f : 4160.f) + 140.f * u()) * tau / rate;
+                ck.pan = (k == 0 ? -.45f : .45f) + .16f * (u() - .5f);
+                ck.amp = .018f + .009f * u();
+            }
+            --ck.pulses;
+            ck.age = 0;
+            ck.dur = .024f + .008f * u();
+            ck.wait = ck.pulses ? (.042f + .008f * u()) : (.55f + 1.15f * u());
+        }
+        if (ck.age < ck.dur) {
+            float env = smooth(ck.age / .006f) * smooth((ck.dur - ck.age) / .008f);
+            float a = ck.amp * activity * env;
+            cl += a * (1 - ck.pan);
+            cr += a * (1 + ck.pan);
+            ck.age += dt;
+        }
+    }
 }
 
 void tt_ambient::next_call(float activity) {
@@ -146,7 +187,7 @@ void tt_ambient::control() {
     }
     auto u = [&] { return random01(rng); };
     auto ramp = [&](Gain i, float value) { step[i] = (value - gain[i]) / stride; };
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < Modes::N; ++i) {
         if (std::abs(modes.y[i]) + std::abs(modes.z[i]) < 1e-12f)
             modes.y[i] = modes.z[i] = 0;
     }
@@ -188,8 +229,34 @@ void tt_ambient::control() {
         if (!strikes) strikes = 2 + int(u() * 3);
         forge_time = --strikes ? -.85f - .1f * u() : -4 - 4 * u();
     }
+    if ((drip_time += dt) >= 0) {
+        if (p[CaveDrip] > 1e-4f) {
+            float pan = u() * 1.15f - .575f;
+            float hz = 1050.f + 1250.f * u() * u();
+            modes.start(8, hz, .042f + .022f * u(), .052f + .028f * u(), pan, rate);
+        }
+        drip_time = -.75f - 2.35f * u();
+    }
+    if ((lava_time += dt) >= 0) {
+        if (p[Lava] > 1e-4f) {
+            float pan = u() * .9f - .45f;
+            float hz = 92.f + 85.f * u();
+            modes.start(9, hz, .085f + .055f * u(), .095f + .045f * u(), pan, rate);
+        }
+        lava_time = -.45f - 1.25f * u();
+    }
+    if ((mug_time += dt) >= 0) {
+        if (p[TavernClink] > 1e-4f) {
+            float pan = u() * .9f - .45f;
+            float hz = 1380.f + 420.f * u();
+            modes.start(10, hz, .095f, .042f, pan, rate);
+            modes.start(11, hz * 2.13f, .065f, .026f, pan, rate);
+        }
+        mug_time = -1.6f - 3.2f * u();
+    }
 
-    float activity = p[Birds] * smooth((.55f - p[Danger]) / .30f);
+    float calm = smooth((.55f - p[Danger]) / .30f);
+    float activity = p[Birds] * calm;
     next_call(activity);
     float song = 0;
     if (call.age < call.duration) {
@@ -200,6 +267,13 @@ void tt_ambient::control() {
     }
     ramp(SongL, song * (1 - call.pan));
     ramp(SongR, song * (1 + call.pan));
+    float cl = 0, cr = 0;
+    step_crickets(p[Crickets] * calm, cl, cr);
+    ramp(CricketL, cl);
+    ramp(CricketR, cr);
+    ramp(SteamG, p[Steam] * (.105f + .035f * std::sin(phase1 * .7f + phase2)));
+    ramp(LavaG, p[Lava] * (.26f + .06f * std::sin(phase1 * 1.4f)));
+    ramp(DreadG, p[Dread] * (.036f + .010f * std::sin(phase1 * .5f)));
     float hz = 18000 * std::exp(-2.5539f * p[Muffle]);
     ramp(Cutoff, 1 - std::exp(-tau * hz / rate));
     ramp(Output, p[Master]);
@@ -245,6 +319,22 @@ void tt_ambient::render(float *out, int frames) {
             bird = std::sin(call.phase);
             if (call.owl) bird += .08f * channel[0].mid;
         }
+        float ck_sig = 0;
+        if (gain[CricketL] || gain[CricketR]) {
+            cricket[0].phase += cricket[0].pitch;
+            if (cricket[0].phase >= tau) cricket[0].phase -= tau;
+            cricket[1].phase += cricket[1].pitch;
+            if (cricket[1].phase >= tau) cricket[1].phase -= tau;
+            ck_sig = .55f * std::sin(cricket[0].phase) + .45f * std::sin(cricket[1].phase);
+        }
+        float dread_sig = 0;
+        if (gain[DreadG] > 1e-6f) {
+            dread_p1 += 55.f * tau / rate;
+            if (dread_p1 >= tau) dread_p1 -= tau;
+            dread_p2 += 56.15f * tau / rate;
+            if (dread_p2 >= tau) dread_p2 -= tau;
+            dread_sig = .5f * (std::sin(dread_p1) + std::sin(dread_p2));
+        }
 
         for (int i = 0; i < 2; ++i) {
             Channel &c = channel[i];
@@ -257,9 +347,12 @@ void tt_ambient::render(float *out, int frames) {
             float water = stream - lp(c.room, stream, mid);
             float rain = lp(c.rain, .5f * (x + y), rain_lp);
             float mix = center + (i ? r : l) + bird * gain[SongL + i]
+                      + ck_sig * gain[CricketL + i] + dread_sig * gain[DreadG]
                       + gain[Body] * .43f * body + gain[Rustle] * (leaf + .37f * air_band)
                       + gain[Flow] * (water + .42f * c.room) + gain[Shower] * (rain + .48f * c.mid)
                       + gain[Hearth] * (bed + crackle * (stream - c.room))
+                      + gain[SteamG] * (air_band + .45f * leaf)
+                      + gain[LavaG] * bed
                       + level.value[Forge] * strike * leaf + gain[Wood] * (body + .35f * c.room)
                       + gain[Breath] * (leaf + .5f * body) * (i ? .73f : 1.f);
             // Round overlapping impulses before the room filter. Bound the
@@ -289,7 +382,8 @@ int32_t tt_ambient_set_params(tt_ambient *a, const char *text) {
         auto json = tune::Json::parse(text);
         if (json.kind != tune::Json::OBJ) return 1;
         constexpr const char *names[] = {"wind", "wind_gust", "foliage", "water", "rain", "thunder",
-            "fire", "birds", "danger", "time_of_day", "crowd_bed", "forge", "interior_muffle", "master_gain"};
+            "fire", "birds", "danger", "time_of_day", "crowd_bed", "forge", "interior_muffle", "master_gain",
+            "crickets", "cave_drip", "steam", "lava", "tavern_clink", "dread"};
         static_assert(sizeof(names) / sizeof(*names) == tt_ambient::Count);
         auto settings = a->target;
         for (int i = 0; i < tt_ambient::Count; ++i) {

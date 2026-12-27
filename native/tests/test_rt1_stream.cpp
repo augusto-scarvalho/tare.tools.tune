@@ -190,13 +190,26 @@ int main() {
     double day = bird_band(safe), muted = bird_band(danger);
     std::printf("10 s above 2 kHz RMS: safe %.9f danger %.9f\n", day, muted);
     check(day > .0001 && muted < day * .05, "danger suppression");
+    double ck_safe = bird_band(R"({"crickets":0.9,"danger":0})");
+    double ck_danger = bird_band(R"({"crickets":0.9,"danger":0.9})");
+    std::printf("10 s crickets >2kHz RMS: safe %.9f danger %.9f\n", ck_safe, ck_danger);
+    check(ck_safe > .0001 && ck_danger < ck_safe * .05, "cricket danger suppression");
+    {
+        Stream s3(false, R"({"crickets":0.8,"cave_drip":0.85,"steam":0.7,"lava":0.8,"tavern_clink":0.8,"dread":0.75})");
+        Audio buf(rate * 2 * 6);
+        s3.render(buf.data(), rate * 6);
+        inspect("ambient s3 six channels", buf);
+    }
     benchmark(false);
     benchmark(true);
     proof("forest_day", R"({"wind":0.35,"wind_gust":0.35,"foliage":0.55,"water":0.45,"birds":0.85,"time_of_day":0.2,"danger":0})");
-    proof("forest_night", R"({"wind":0.25,"foliage":0.35,"water":0.25,"birds":0.8,"time_of_day":0.9,"danger":0})");
+    proof("forest_night", R"({"wind":0.25,"foliage":0.35,"water":0.25,"birds":0.8,"crickets":0.85,"time_of_day":0.9,"danger":0})");
     proof("forest_danger_silence", safe, R"({"birds":0.9,"danger":0.95})");
     proof("rain_interior", R"({"rain":0.8,"thunder":0.5,"fire":0.65,"interior_muffle":0.75})");
-    proof("tavern_hearth_forge", R"({"fire":0.55,"crowd_bed":0.6,"forge":0.45,"interior_muffle":0.35})");
+    proof("tavern_hearth_forge", R"({"fire":0.55,"crowd_bed":0.6,"tavern_clink":0.8,"forge":0.45,"interior_muffle":0.35})");
+    proof("sewer_cave_drip", R"({"cave_drip":0.9,"water":0.35,"interior_muffle":0.65})");
+    proof("bathhouse_steam", R"({"steam":0.85,"water":0.45,"interior_muffle":0.45})");
+    proof("volcanic_lava_dread", R"({"lava":0.88,"forge":0.35,"dread":0.75,"interior_muffle":0.4})");
     proof("bard_tavern_merry", R"({"mood":"tavern_merry","vocalize":false})");
     proof("bard_road_ballad", R"({"mood":"road_ballad","vocalize":false})");
     proof("bard_festival_jig", jig);
