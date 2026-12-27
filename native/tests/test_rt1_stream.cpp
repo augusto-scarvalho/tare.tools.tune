@@ -207,7 +207,8 @@ int main() {
     proof("forest_danger_silence", safe, R"({"birds":0.9,"danger":0.95})");
     proof("rain_interior", R"({"rain":0.8,"thunder":0.5,"fire":0.65,"interior_muffle":0.75})");
     proof("tavern_hearth_forge", R"({"fire":0.55,"crowd_bed":0.6,"tavern_clink":0.8,"forge":0.45,"interior_muffle":0.35})");
-    proof("sewer_cave_drip", R"({"cave_drip":0.9,"water":0.35,"interior_muffle":0.65})");
+    proof("forge_anvil_fantasy", R"({"fire":0.45,"forge":0.92,"interior_muffle":0.18})");
+    proof("sewer_cave_drip", R"({"cave_drip":0.9,"water":0.35,"interior_muffle":0.55})");
     proof("bathhouse_steam", R"({"steam":0.85,"water":0.45,"interior_muffle":0.45})");
     proof("volcanic_lava_dread", R"({"lava":0.88,"forge":0.35,"dread":0.75,"interior_muffle":0.4})");
     proof("bard_tavern_merry", R"({"mood":"tavern_merry","vocalize":false})");

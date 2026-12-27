@@ -70,12 +70,105 @@ inline void tt_ambient::Modes::mix(float &l, float &r, const Levels &levels) {
         r += right[i] * y[i];
     }
     const auto &p = levels.value;
-    float metal = p[Forge] * (y[5] + y[6]);
     float mug = p[TavernClink] * (y[10] + .62f * y[11]);
-    l = l * p[Water] + p[Fire] * left[4] * y[4] + left[5] * metal + p[Room] * left[7] * y[7]
-        + p[CaveDrip] * left[8] * y[8] + p[Lava] * left[9] * y[9] + left[10] * mug;
-    r = r * p[Water] + p[Fire] * right[4] * y[4] + right[5] * metal + p[Room] * right[7] * y[7]
-        + p[CaveDrip] * right[8] * y[8] + p[Lava] * right[9] * y[9] + right[10] * mug;
+    l = l * p[Water] + p[Fire] * left[4] * y[4] + p[Room] * left[7] * y[7]
+        + p[Lava] * left[9] * y[9] + left[10] * mug;
+    r = r * p[Water] + p[Fire] * right[4] * y[4] + p[Room] * right[7] * y[7]
+        + p[Lava] * right[9] * y[9] + right[10] * mug;
+}
+
+void tt_ambient::Anvil::strike(float f0, float accent, bool hot_iron, float pan, float rate, uint64_t &rng) {
+    // Hardened-steel London-pattern anvil inharmonic partials + oak stump body resonance.
+    // Hot iron on the face damps the high ring slightly while emphasizing weight and clang;
+    // a resting tap on the bare horn/face rings brighter and longer.
+    constexpr float ratios[M] = {0.43f, 1.00f, 1.84f, 2.76f, 4.11f};
+    const float decays[M] = {
+        hot_iron ? 0.085f : 0.115f,
+        hot_iron ? 0.28f : 0.44f,
+        hot_iron ? 0.21f : 0.34f,
+        hot_iron ? 0.12f : 0.20f,
+        hot_iron ? 0.045f : 0.085f
+    };
+    const float amps[M] = {
+        (hot_iron ? 0.15f : 0.08f) * accent,
+        (hot_iron ? 0.17f : 0.15f) * accent,
+        (hot_iron ? 0.14f : 0.13f) * accent,
+        (hot_iron ? 0.095f : 0.105f) * accent,
+        (hot_iron ? 0.055f : 0.075f) * accent
+    };
+    for (int i = 0; i < M; ++i) {
+        float jitter = 1.f + 0.012f * (random01(rng) - 0.5f);
+        float hz = std::min(f0 * ratios[i] * jitter, rate * 0.42f);
+        float r = std::exp(-1.f / (rate * decays[i]));
+        float w = tau * hz / rate;
+        a[i] = 2.f * r * std::cos(w);
+        b[i] = -r * r;
+        // Inject impulse cleanly into running resonator so consecutive strikes build naturally.
+        z[i] -= std::sin(w) * amps[i];
+    }
+    // Oak stump + heavy anvil mass low-end thud (pitch drops 215 Hz -> 88 Hz).
+    thud_phase = 0.f;
+    thud_freq = (hot_iron ? 215.f : 250.f) * tau / rate;
+    thud_end = 86.f * tau / rate;
+    thud_amp = (hot_iron ? 0.24f : 0.10f) * accent;
+    thud_decay = std::exp(-1.f / (rate * (hot_iron ? 0.032f : 0.020f)));
+    // Hammer-against-steel broadband impact transient (~6 ms).
+    impact_env = (hot_iron ? 0.36f : 0.20f) * accent;
+    impact_decay = std::exp(-1.f / (rate * 0.0055f));
+    pan_l = 1.f - pan;
+    pan_r = 1.f + pan;
+}
+
+inline void tt_ambient::Anvil::render(float noise, float &out_l, float &out_r, float forge_lvl) {
+    if (forge_lvl < 1e-4f) return;
+    float ring = 0.f;
+    for (int i = 0; i < M; ++i) {
+        float v = a[i] * y[i] + b[i] * z[i];
+        z[i] = y[i];
+        y[i] = v;
+        ring += v;
+    }
+    float thud = 0.f;
+    if (thud_amp > 1e-5f) {
+        thud = thud_amp * std::sin(thud_phase);
+        thud_phase += thud_freq;
+        if (thud_phase >= tau) thud_phase -= tau;
+        thud_freq += (thud_end - thud_freq) * 0.0045f;
+        thud_amp *= thud_decay;
+    }
+    float click = 0.f;
+    if (impact_env > 1e-5f) {
+        // Band-shaped steel-on-steel clack (~1.2 kHz - 4.5 kHz).
+        impact_lp += 0.42f * (noise - impact_lp);
+        impact_bp += 0.11f * (impact_lp - impact_bp);
+        click = impact_env * (impact_lp - impact_bp);
+        impact_env *= impact_decay;
+    }
+    // Gentle warm saturation glues steel modes + oak thud + impact transient into a heavy forge strike.
+    float raw = (ring + thud + click) * 1.45f;
+    float shaped = raw / (1.f + 0.55f * std::abs(raw));
+    float s = forge_lvl * 0.55f * shaped;
+    out_l += pan_l * s;
+    out_r += pan_r * s;
+}
+
+void tt_ambient::spawn_drip(float f0, float sweep, float dur, float decay_tau, float amp, float pan, float lp_hz, bool add_splash) {
+    Drip &d = drips[drip_cursor];
+    drip_cursor = (drip_cursor + 1) % DRIPS;
+    d.active = 1.f;
+    d.age = 0.f;
+    d.dur = dur;
+    d.phase = 0.f;
+    d.f_start = f0;
+    d.f_sweep = sweep;
+    d.chirp_tau = dur * 0.42f;
+    d.decay_tau = decay_tau;
+    d.amp = amp;
+    d.splash = add_splash ? (amp * 0.22f) : 0.f;
+    d.pan_l = 1.f - pan;
+    d.pan_r = 1.f + pan;
+    d.lp_state = 0.f;
+    d.lp_k = 1.f - std::exp(-tau * std::clamp(lp_hz, 350.f, 6000.f) / rate);
 }
 
 void tt_ambient::step_crickets(float activity, float &cl, float &cr) {
@@ -191,6 +284,10 @@ void tt_ambient::control() {
         if (std::abs(modes.y[i]) + std::abs(modes.z[i]) < 1e-12f)
             modes.y[i] = modes.z[i] = 0;
     }
+    for (int i = 0; i < Anvil::M; ++i) {
+        if (std::abs(anvil.y[i]) + std::abs(anvil.z[i]) < 1e-12f)
+            anvil.y[i] = anvil.z[i] = 0;
+    }
     phase1 += dt * tau * .137f;
     phase2 += dt * tau * .317f;
     if (phase1 >= tau) phase1 -= tau;
@@ -219,23 +316,78 @@ void tt_ambient::control() {
         modes.start(7, 1850 + 1100 * u(), .075f, .044f, .35f, rate);
         clink_time = -3 - 6 * u();
     }
-    forge_time += dt;
-    ramp(Breath, p[Forge] * .25f * smooth(3 * (forge_time + .92f)) * smooth(-2 * forge_time));
-    if (forge_time >= 0) {
-        strike = .28f;
-        float hz = 710 + 24 * u();
-        modes.start(5, hz, .094f, .082f, -.32f, rate);
-        modes.start(6, hz * 2.63f, .19f, .062f, -.32f, rate);
-        if (!strikes) strikes = 2 + int(u() * 3);
-        forge_time = --strikes ? -.85f - .1f * u() : -4 - 4 * u();
-    }
-    if ((drip_time += dt) >= 0) {
-        if (p[CaveDrip] > 1e-4f) {
-            float pan = u() * 1.15f - .575f;
-            float hz = 1050.f + 1250.f * u() * u();
-            modes.start(8, hz, .042f + .022f * u(), .052f + .028f * u(), pan, rate);
+    // Realistic blacksmith rhythm: bellows breath -> heavy hot-iron hammer blows ->
+    // occasional light resting tap on the bare horn -> periodic quench hiss in water/oil tub.
+    if (p[Forge] > 1e-4f) {
+        forge_time += dt;
+        ramp(Breath, p[Forge] * .34f * smooth(2.6f * (forge_time + 1.15f)) * smooth(-1.8f * forge_time));
+        if (forge_time >= 0) {
+            if (!strikes) strikes = 3 + int(u() * 3); // 3 to 5 strikes per heat
+            bool tap = (strikes == 1 && u() < 0.65f); // classic final resting tap on the bare anvil face
+            float f0 = tap ? (960.f + 55.f * u()) : (760.f + 42.f * u());
+            float accent = tap ? (0.46f + 0.12f * u()) : (0.86f + 0.24f * u());
+            anvil.strike(f0, accent, !tap, -.30f + .08f * (u() - .5f), rate, rng);
+            strike = tap ? .12f : .34f;
+            --strikes;
+            if (strikes > 0) {
+                forge_time = -(tap ? .38f : (.58f + .18f * u()));
+            } else {
+                ++forge_batches;
+                if (forge_batches >= 2 && u() < 0.65f) {
+                    quench_time = 0.f;
+                    forge_batches = 0;
+                    forge_time = -2.6f - 2.2f * u();
+                } else {
+                    forge_time = -2.2f - 2.6f * u();
+                }
+            }
         }
-        drip_time = -.75f - 2.35f * u();
+        float q = 0.f;
+        if (quench_time >= 0.f) {
+            quench_time += dt;
+            if (quench_time < 0.85f) {
+                q = p[Forge] * 0.24f * smooth(quench_time / 0.04f) * smooth((0.85f - quench_time) / 0.55f);
+            } else {
+                quench_time = -1.f;
+            }
+        }
+        ramp(QuenchG, q);
+    } else {
+        ramp(Breath, 0.f);
+        ramp(QuenchG, 0.f);
+    }
+
+    // Minnaert cave/sewer water drops: irregular organic drops with upward pitch chirp + early cave echoes.
+    for (auto &ec : echoes) {
+        if (ec.delay >= 0.f) {
+            ec.delay -= dt;
+            if (ec.delay <= 0.f) {
+                ec.delay = -1.f;
+                if (p[CaveDrip] > 1e-4f) {
+                    spawn_drip(ec.f0, ec.sweep, ec.dur, ec.decay_tau, ec.amp * p[CaveDrip], ec.pan, ec.lp_hz, false);
+                }
+            }
+        }
+    }
+    if (p[CaveDrip] > 1e-4f) {
+        if ((drip_time += dt) >= 0) {
+            float r = u();
+            // Natural pool bubble range: 520..1580 Hz sweeping upward +50%..+95% over 14..32 ms.
+            float f0 = 520.f + 1060.f * r * r;
+            float sweep = 0.52f + 0.44f * u();
+            float dur = 0.020f + 0.014f * (1.f - r);
+            float decay_tau = 0.0085f + 0.0085f * (1.f - r);
+            float pan = u() * 1.15f - .575f;
+            float amp = (0.075f + 0.045f * u()) * p[CaveDrip];
+            spawn_drip(f0, sweep, dur, decay_tau, amp, pan, 4200.f, true);
+            // Queue two muffled stereo cave-wall reflections.
+            auto &e1 = echoes[echo_cursor]; echo_cursor = (echo_cursor + 1) % 4;
+            e1 = {0.055f + 0.035f * u(), f0 * 0.99f, sweep * 0.92f, dur * 1.1f, decay_tau * 1.15f, amp * 0.27f, -pan * 0.7f, 1850.f};
+            auto &e2 = echoes[echo_cursor]; echo_cursor = (echo_cursor + 1) % 4;
+            e2 = {0.135f + 0.055f * u(), f0 * 0.98f, sweep * 0.85f, dur * 1.2f, decay_tau * 1.25f, amp * 0.13f, pan * 0.25f, 1250.f};
+            // Occasional quick double-drop from the same stalactite.
+            drip_time = (u() < 0.22f) ? -(.22f + .18f * u()) : -(.95f + 2.45f * u());
+        }
     }
     if ((lava_time += dt) >= 0) {
         if (p[Lava] > 1e-4f) {
@@ -302,9 +454,30 @@ void tt_ambient::render(float *out, int frames) {
         if (u() < rain_rate) channel[u() < .5f].rain += (u() - .5f) * .86f;
         float l = 0, r = 0;
         modes.mix(l, r, level);
+        float common = 2 * u() - 1;
+        anvil.render(common, l, r, level.value[Forge]);
+        // Render active Minnaert water-droplet voices (upward chirp + micro-splash).
+        const float inv_sr = 1.f / rate;
+        for (auto &d : drips) {
+            if (d.active <= 0.f) continue;
+            float t = d.age;
+            if (t >= d.dur) { d.active = 0.f; continue; }
+            float rise = 1.f - std::exp(-t / d.chirp_tau);
+            float f_inst = d.f_start * (1.f + d.f_sweep * rise);
+            d.phase += tau * f_inst * inv_sr;
+            if (d.phase >= tau) d.phase -= tau;
+            float env = smooth(t / 0.0018f) * std::exp(-t / d.decay_tau) * smooth((d.dur - t) / 0.003f);
+            float sig = d.amp * env * std::sin(d.phase);
+            if (d.splash > 1e-5f && t < 0.0055f) {
+                sig += d.splash * smooth((0.0055f - t) / 0.0055f) * common;
+            }
+            d.lp_state += d.lp_k * (sig - d.lp_state);
+            l += d.pan_l * d.lp_state;
+            r += d.pan_r * d.lp_state;
+            d.age += inv_sr;
+        }
         if (crackle > 1e-6f) crackle *= 1 - .135f * low;
         if (strike > 1e-6f) strike *= 1 - .065f * low;
-        float common = 2 * u() - 1;
         float wind = lp(brown, common, low);
         float thunder = lp(roll, common, bass);
         thunder -= lp(sub, thunder, deep);
@@ -352,6 +525,7 @@ void tt_ambient::render(float *out, int frames) {
                       + gain[Flow] * (water + .42f * c.room) + gain[Shower] * (rain + .48f * c.mid)
                       + gain[Hearth] * (bed + crackle * (stream - c.room))
                       + gain[SteamG] * (air_band + .45f * leaf)
+                      + gain[QuenchG] * (air_band + .85f * leaf)
                       + gain[LavaG] * bed
                       + level.value[Forge] * strike * leaf + gain[Wood] * (body + .35f * c.room)
                       + gain[Breath] * (leaf + .5f * body) * (i ? .73f : 1.f);
