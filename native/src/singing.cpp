@@ -13,14 +13,22 @@ struct Syllable {
     vector<Target> phones;
     int vowel = -1;
     bool phrase_end = false;
+    bool word_break_vowel = false;
 };
 
 vector<Syllable> syllabify(const Json &j) {
-    auto phrases = transcribe(label(j, "lyrics"), label(j, "lang", "pt"), true);
+    // Use clear sung diction (accent=false) so consonants and unstressed vowels stay intelligible!
+    auto phrases = transcribe(label(j, "lyrics"), label(j, "lang", "pt"), false);
     vector<Syllable> syllables;
     for (auto &ph : phrases) {
         for (auto &p : ph.phones) {
-            if (syllables.empty() || syllables.back().phones.back().syllable != p.syllable) syllables.emplace_back();
+            if (syllables.empty() || syllables.back().phones.back().syllable != p.syllable) {
+                if (!syllables.empty() && (p.flags & 1) && nucleus(p.sym) &&
+                    nucleus(syllables.back().phones.back().sym)) {
+                    syllables.back().word_break_vowel = true;
+                }
+                syllables.emplace_back();
+            }
             auto &sy = syllables.back();
             if (nucleus(p.sym)) sy.vowel = int(sy.phones.size());
             sy.phones.push_back(p);
@@ -76,13 +84,25 @@ vector<Note> score(const Json &j, const vector<Syllable> &sy, uint64_t seed) {
     return out;
 }
 
-double frequency(double midi, double pitch) {
-    double hz = 440 * std::exp2((midi - 69) / 12);
-    if (hz >= 75 && hz <= 520) return hz;
-    hz *= std::exp2(std::round(std::log2(pitch / hz)));
-    while (hz < 75) hz *= 2;
-    while (hz > 520) hz *= .5;
-    return hz;
+double octave_shift_midi(const vector<Note> &notes, double ref_pitch) {
+    // Transpose the entire melody by whole octaves so its median sits comfortably inside the
+    // singer's natural vocal range (+0..+7 semitones above speaking pitch), preventing strained
+    // falsetto buzz on baritone voices like pt/alex (130 Hz) while letting alto voices sit higher.
+    if (notes.empty()) return 0.0;
+    vector<double> sorted;
+    sorted.reserve(notes.size());
+    for (const auto &n : notes) sorted.push_back(n.midi);
+    std::sort(sorted.begin(), sorted.end());
+    double med_midi = sorted[sorted.size() / 2];
+    double med_hz = 440.0 * std::exp2((med_midi - 69.0) / 12.0);
+    double target_center = std::clamp(ref_pitch * 1.45, 110.0, 390.0);
+    double octaves = std::round(std::log2(target_center / med_hz));
+    return octaves * 12.0;
+}
+
+double frequency(double midi, double shift_semitones) {
+    double hz = 440.0 * std::exp2((midi + shift_semitones - 69.0) / 12.0);
+    return std::clamp(hz, 75.0, 520.0);
 }
 
 double smooth(double x) {
@@ -140,15 +160,17 @@ articulation::Phone phone(const string &s) {
 }
 } // namespace
 
-Track song_track(const Json &params, const Speaker &s, uint64_t seed) {
+Track song_track(const Json &params, const Speaker &s, uint64_t seed, double bank_pitch = 0.0) {
     auto syllables = syllabify(params);
     auto notes = score(params, syllables, seed);
     double bpm = std::clamp(number(params, "tempo_bpm", 96, -1e308, 1e308), 50., 160.);
     // Preserve exact MIDI intonation unless the caller explicitly asks for wander.
     auto speaker = params.get("speaker");
     double jitter = speaker && speaker->get("jitter") ? s.jitter : 0;
-    double hz = number(params, "vibrato_hz", 5.4, 0, 30);
-    double cents = number(params, "vibrato_cents", 28, 0, 1200);
+    double hz = number(params, "vibrato_hz", 5.2, 0, 30);
+    double cents = number(params, "vibrato_cents", 18, 0, 1200);
+    double ref_pitch = bank_pitch > 0 ? bank_pitch : s.pitch;
+    double shift_st = octave_shift_midi(notes, ref_pitch);
     double elapsed = 0, previous = 0;
     Track track;
     auto add = [&](Target p, int frames) {
@@ -164,28 +186,34 @@ Track song_track(const Json &params, const Speaker &s, uint64_t seed) {
         require(elapsed <= 120.000001, "song exceeds 120 seconds");
         int frames = int(std::round(elapsed * 200)) - int(track.f0.size());
         int consonants = int(sy.phones.size()) - 1;
-        int lead = i == 0 ? 2 : 0;
-        int rest = i + 1 == syllables.size() ? 2 : sy.phrase_end ? std::min(14, frames / 8) : 0;
+        int lead = i == 0 ? 4 : 0;
+        // Clear phrase breaths (60 ms) and tiny vowel-hiatus word boundaries (20 ms) keep lyrics intelligible.
+        int rest = i + 1 == syllables.size() ? 4
+                 : sy.phrase_end            ? std::min(16, std::max(8, frames / 6))
+                 : sy.word_break_vowel      ? std::min(4, std::max(2, frames / 14))
+                                            : 0;
         if (rest < 2) rest = 0;
         int budget = frames - lead - rest;
         require(budget >= 2 * (consonants + 1), "note too short for syllable");
-        int cap = consonants ? std::min((budget - 2) / consonants, std::max(2, budget * 3 / (5 * consonants))) : 0;
+        int cap = consonants ? std::min((budget - 6) / consonants, std::max(4, budget * 2 / (3 * consonants))) : 0;
         int held = budget;
         for (int j = 0; j < int(sy.phones.size()); ++j)
             if (j != sy.vowel) {
                 auto &p = sy.phones[j];
-                p.frames = std::min(cap, std::clamp(int(std::round(phone(p.sym).ms / (5 * s.rate))), 9, 18));
+                // Give consonants crisp natural speech clarity (55..110 ms) rather than starving them.
+                int want = int(std::round(phone(p.sym).ms * 1.15 / (5 * s.rate)));
+                p.frames = std::min(cap, std::clamp(want, 11, 22));
                 held -= p.frames;
             }
         add({"_"}, lead);
         for (int j = 0; j < int(sy.phones.size()); ++j) add(sy.phones[j], j == sy.vowel ? held : sy.phones[j].frames);
         add({"_"}, rest);
 
-        double target = frequency(note.midi, s.pitch);
+        double target = frequency(note.midi, shift_st);
         for (int j = 0; j < frames; ++j) {
             double t = j * .005;
-            double glide = previous ? std::log2(previous / target) * (1 - smooth(t / .035)) : 0;
-            double vib = frames >= 50 ? cents * smooth((t - .12) / .10) * std::sin(TAU * hz * (t - .12)) : 0;
+            double glide = previous ? std::log2(previous / target) * (1 - smooth(t / .040)) : 0;
+            double vib = frames >= 55 ? cents * smooth((t - .16) / .12) * std::sin(TAU * hz * (t - .16)) : 0;
             double f = target * std::exp2(glide + vib / 1200);
             track.f0.push_back(f);
         }
@@ -241,7 +269,13 @@ extern "C" int32_t tt_render_singing(const tt_bank *bank, const char *json, int3
     return render_compact(
         json, sr, out, n,
         [&](const Json &j, Speaker s, uint64_t seed) {
-            auto track = song_track(j, s, seed);
+            double bp = bank_natural_pitch(bank);
+            if (bp > 0.0) {
+                s.breath = std::max(s.breath, 0.08);
+                auto spk = j.get("speaker");
+                if (spk && spk->get("pitch")) bp = std::clamp(s.pitch, bp * 0.78, bp * 1.28);
+            }
+            auto track = song_track(j, s, seed, bp);
             if (!tt_bank_has_plan(bank)) return render_speech(song_formants(track, s), sr, seed, false);
             auto plan = select_units(*bank, std::move(track), s, seed, true);
             auto audio = perform(*bank, plan, sr);

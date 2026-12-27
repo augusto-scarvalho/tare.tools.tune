@@ -43,6 +43,8 @@ TT_API int32_t tt_bank_has_plan(const tt_bank *bank);
  * speaker, seed. A NULL or unindexed bank selects Klatt. See tt_last_error on failure. */
 TT_API int32_t tt_render_speech_natural(const tt_bank *bank, const char *params_json,
                                         int32_t sample_rate, float **out, int32_t *n_out);
+TT_API int32_t tt_render_babble_natural(const tt_bank *bank, const char *params_json,
+                                        int32_t sample_rate, float **out, int32_t *n_out);
 TT_API int32_t tt_render_singing(const tt_bank *bank, const char *params_json,
                                  int32_t sample_rate, float **out, int32_t *n_out);
 

@@ -155,6 +155,10 @@ void TareSound::_bind_methods() {
                          &TareSound::render_speech_natural_samples, DEFVAL(48000));
     ClassDB::bind_method(D_METHOD("render_speech_natural", "bank_name", "params", "sample_rate"),
                          &TareSound::render_speech_natural, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_babble_natural_samples", "bank_name", "params", "sample_rate"),
+                         &TareSound::render_babble_natural_samples, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_babble_natural", "bank_name", "params", "sample_rate"),
+                         &TareSound::render_babble_natural, DEFVAL(48000));
     ClassDB::bind_method(D_METHOD("render_singing_samples", "bank_name", "params", "sample_rate"),
                          &TareSound::render_singing_samples, DEFVAL(48000));
     ClassDB::bind_method(D_METHOD("render_singing", "bank_name", "params", "sample_rate"),
@@ -277,6 +281,34 @@ PackedFloat32Array TareSound::render_speech_natural_samples(const String &bank_n
 Ref<AudioStreamWAV> TareSound::render_speech_natural(const String &bank_name, const Variant &params,
                                                      int64_t sample_rate) const {
     return samples_to_wav(render_speech_natural_samples(bank_name, params, sample_rate), sample_rate, false);
+}
+
+PackedFloat32Array TareSound::render_babble_natural_samples(const String &bank_name, const Variant &params,
+                                                            int64_t sample_rate) const {
+    ERR_FAIL_COND_V_MSG(!banks_.has(bank_name), PackedFloat32Array(),
+                        String("Voice bank not loaded: ") + bank_name);
+    const Ref<TareVoiceBank> bank = banks_[bank_name];
+    ERR_FAIL_COND_V_MSG(bank.is_null() || !bank->has_plan(), PackedFloat32Array(),
+                        String("Voice bank has no TVB2 plan index: ") + bank_name);
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        PackedFloat32Array(), "Babble params must be JSON text or a Dictionary");
+    const CharString json = variant_to_json(params).utf8();
+    float *out = nullptr;
+    int32_t n = 0;
+    const int32_t status =
+        tt_render_babble_natural(bank->handle(), json.get_data(), static_cast<int32_t>(sample_rate), &out, &n);
+    ERR_FAIL_COND_V_MSG(status != 0, PackedFloat32Array(),
+                        String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+    PackedFloat32Array samples;
+    samples.resize(n);
+    std::memcpy(samples.ptrw(), out, static_cast<size_t>(n) * sizeof(float));
+    tt_free(out);
+    return samples;
+}
+
+Ref<AudioStreamWAV> TareSound::render_babble_natural(const String &bank_name, const Variant &params,
+                                                     int64_t sample_rate) const {
+    return samples_to_wav(render_babble_natural_samples(bank_name, params, sample_rate), sample_rate, false);
 }
 
 PackedFloat32Array TareSound::render_singing_samples(const String &bank_name, const Variant &params,

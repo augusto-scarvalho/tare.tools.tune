@@ -29,6 +29,7 @@ struct SpokenPlan {
 };
 
 bool nucleus(const std::string &sym);
+double bank_natural_pitch(const tt_bank *bank);
 void pitch_wander(std::vector<double> &f0, double semitones, uint64_t seed);
 std::vector<Phrase> transcribe(const std::string &text, const std::string &lang, bool accent);
 SpokenPlan select_units(const tt_bank &bank, Track track, const Speaker &s, uint64_t seed, bool singing);

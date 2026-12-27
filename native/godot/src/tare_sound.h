@@ -78,6 +78,10 @@ public:
                                                      int64_t sample_rate) const;
     Ref<AudioStreamWAV> render_speech_natural(const String &bank_name, const Variant &params,
                                               int64_t sample_rate) const;
+    PackedFloat32Array render_babble_natural_samples(const String &bank_name, const Variant &params,
+                                                     int64_t sample_rate) const;
+    Ref<AudioStreamWAV> render_babble_natural(const String &bank_name, const Variant &params,
+                                              int64_t sample_rate) const;
     PackedFloat32Array render_singing_samples(const String &bank_name, const Variant &params,
                                               int64_t sample_rate) const;
     Ref<AudioStreamWAV> render_singing(const String &bank_name, const Variant &params, int64_t sample_rate) const;

@@ -350,13 +350,16 @@ SpokenPlan select_units(const tt_bank &bank, Track track, const Speaker &s, uint
     SpokenPlan plan;
     plan.f0 = std::move(track.f0);
     plan.seed = seed;
-    plan.warp = std::clamp(s.tract / b.tract, .75, 1.35);
-    plan.breath = std::clamp(std::max(1.5 * (s.breath - .05), s.whisper ? s.whisper : -1.), -1., 1.);
-    plan.tilt = 3 * std::log2(s.tilt / 3000);
+    plan.warp = std::clamp(s.tract / b.tract, .82, 1.25);
+    double raw_breath = std::max(1.5 * (s.breath - .05), s.whisper ? s.whisper : -1.);
+    // Keep a gentle natural breathiness floor on non-whispered speech/singing so the
+    // minimum-phase vocoder never hardens into metallic insect-like buzzing.
+    plan.breath = std::clamp(s.whisper > 0 ? raw_breath : std::max(.05, raw_breath), -1., 1.);
+    plan.tilt = std::clamp(3 * std::log2(s.tilt / 3000), -3.0, 1.2);
     plan.rough = s.rough;
     plan.sub = s.sub;
     auto piece = [&](double a, double e, int frames) {
-        plan.pieces.insert(plan.pieces.end(), {a, e, double(frames)});
+        if (frames > 0) plan.pieces.insert(plan.pieces.end(), {a, e, double(frames)});
     };
     for (int i = 0; i < n; ++i) {
         int l = i ? path[i - 1].right : path.front().left;
@@ -364,25 +367,28 @@ SpokenPlan select_units(const tt_bank &bank, Track track, const Speaker &s, uint
         auto &a = b.phones[l], &c = b.phones[r];
         auto [x, y] = couple(bank, a, c);
         int left = seq[i].frames / 2, right = seq[i].frames - left;
-        // Keep the transitions at speech speed. Stretch the stable, voiced interior of held vowels.
+        // Keep the full CV onset and VC offset transitions at natural speech speed so consonants stay crisp,
+        // and sustain monotonically across the cleanest 1-2 steady voiced frames at the vowel nucleus (zero stutter).
         auto sustain = [&](const Source &v, double cut, int length, bool first) {
             int center = std::clamp(int(cut), v.start, v.end - 1);
             int best = center;
             for (int t = v.start; t < v.end; ++t)
                 if (bank.f0[t] > 0 && (!bank.f0[best] || std::abs(t - center) < std::abs(best - center))) best = t;
             int lo = best, hi = best;
-            while (lo > v.start && lo > best - 3 && bank.f0[lo - 1]) --lo;
-            while (hi + 1 < v.end && hi < best + 3 && bank.f0[hi + 1]) ++hi;
-            int edge = std::min(9, std::max(2, first ? lo - v.start : v.end - hi));
+            if (lo > v.start + 1 && bank.f0[lo - 1] > 0) --lo;
+            if (hi + 1 < v.end - 1 && bank.f0[hi + 1] > 0) ++hi;
+            int nat_edge = first ? std::max(4, lo - v.start) : std::max(4, v.end - hi);
+            int edge = std::min(nat_edge, std::max(4, length / 2));
+            int body = length - edge;
             if (first) {
                 piece(v.start, lo, edge);
-                piece(lo, best, length - edge);
+                piece(lo, best, body);
             } else {
-                piece(best, hi, length - edge);
+                piece(best, hi, body);
                 piece(hi, v.end, edge);
             }
         };
-        bool hold = singing && nucleus(seq[i].sym) && left >= 16;
+        bool hold = singing && nucleus(seq[i].sym) && left >= 14;
         if (hold)
             sustain(a, x, left, true);
         else
@@ -405,7 +411,15 @@ vector<double> perform(const tt_bank &bank, const SpokenPlan &p, int sr) {
     std::unique_ptr<double, decltype(&tt_free)> owner(data, tt_free);
     if (rc == 2) throw std::bad_alloc();
     require(!rc && n > 0, "spoken synthesis failed");
-    return vector<double>(data, data + n);
+    vector<double> out(data, data + n);
+    // Warm 7.2 kHz one-pole smoothing tames metallic minimum-phase vocoder fizz while keeping consonants clear.
+    const double alpha = 1.0 - std::exp(-6.283185307179586 * 7200.0 / double(sr));
+    double lp = 0.0;
+    for (double &v : out) {
+        lp += alpha * (v - lp);
+        v = lp;
+    }
+    return out;
 }
 
 namespace {
@@ -559,6 +573,10 @@ string trim(const string &s) {
 }
 } // namespace
 
+double bank_natural_pitch(const tt_bank *bank) {
+    return (bank && bank->plan) ? bank->plan->pitch : 0.0;
+}
+
 void pitch_wander(vector<double> &f0, double semitones, uint64_t seed) {
     if (!semitones) return;
     auto wander = noise(key(seed, "jitter"), f0.size() / 33 + 2);
@@ -586,11 +604,15 @@ vector<SpokenPlan> plan_natural(const tt_bank &bank, const Json &params, Speaker
         string part = trim(text.substr(pos, open - pos));
         if (!part.empty()) {
             Speaker s = base;
-            s.pitch *= std::exp2(e.pitch * k / 12);
+            // Keep natural bank voices inside a realistic human pitch and brightness envelope
+            // so excited emotions sound bright and expressive rather than buzzy or strained.
+            double pitch_st = std::clamp(e.pitch * k, -3.5, 2.8);
+            double tilt_db = std::clamp(e.tilt * k, -1.0, 0.4);
+            s.pitch = std::clamp(s.pitch * std::exp2(pitch_st / 12), b.pitch * .72, b.pitch * 1.38);
             s.range *= 1 + (e.range - 1) * k;
             s.rate *= 1 + (e.rate - 1) * k;
-            s.tilt *= std::exp2(e.tilt * k / 3);
-            s.breath += e.breath * k / 1.5;
+            s.tilt *= std::exp2(tilt_db / 3);
+            s.breath += std::max(0.0, e.breath) * k / 1.5;
             if (e.breath * k >= 1) s.whisper = 1;
             s.jitter += e.jitter * k;
             double pause = 1 + (e.pause - 1) * k;
@@ -659,6 +681,77 @@ extern "C" int32_t tt_render_speech_natural(const tt_bank *bank, const char *jso
                 auto samples = perform(*bank, p, sr);
                 audio.insert(audio.end(), samples.begin(), samples.end());
                 if (&p != &plans.back()) audio.insert(audio.end(), size_t(p.gap * sr), 0.);
+            }
+            voice_highpass(audio, sr);
+            return audio;
+        },
+        VOICE_PEAK);
+}
+
+extern "C" int32_t tt_render_babble_natural(const tt_bank *bank, const char *json, int32_t sr, float **out,
+                                            int32_t *n) {
+    using namespace tune;
+    return render_compact(
+        json, sr, out, n,
+        [&](const Json &j, Speaker s, uint64_t seed) {
+            require(bank && bank->plan, "natural babble requires a TVB2 plan");
+            const auto &b = *bank->plan;
+            auto text = label(j, "text");
+            require(text.size() <= 4096, "text too long");
+            // Build a short, warm, human-sounding gibberish phrase (2..6 syllables) matching
+            // the punctuation and cadence of `text`, rendered through the real human voice bank.
+            static constexpr const char *ONSETS[] = {"m", "n", "l", "r", "v", "d", "b", "t", "p", "k", "s", "f", ""};
+            static constexpr const char *VOWELS[] = {"a", "e", "o", "i", "u", "a", "o", "e"};
+            static constexpr const char *CODAS[] = {"", "", "", "m", "n", "l", "s", "r"};
+            char mark = '.';
+            for (auto it = text.rbegin(); it != text.rend(); ++it) {
+                if (*it == '?' || *it == '!' || *it == '.') {
+                    mark = *it;
+                    break;
+                }
+            }
+            int words_in = 1;
+            for (char c : text)
+                if (c == ' ') ++words_in;
+            int n_words = std::clamp(words_in / 2 + 1, 2, 3);
+            std::string gib;
+            for (int w = 0; w < n_words; ++w) {
+                if (w) gib += ' ';
+                int syls = 1 + int(uniform(key(seed, "bn_len", uint64_t(w))) * 2);
+                for (int q = 0; q < syls; ++q) {
+                    uint64_t k0 = key(seed, "bn_syl", uint64_t(w * 8 + q));
+                    gib += ONSETS[int(uniform(key(k0, "c")) * 13) % 13];
+                    gib += VOWELS[int(uniform(key(k0, "v")) * 8) % 8];
+                    if (q + 1 == syls) gib += CODAS[int(uniform(key(k0, "k")) * 8) % 8];
+                }
+            }
+            gib += mark;
+            // Clamp speaker pitch comfortably around the bank's own voice so chatter stays warm & natural.
+            auto spk = j.get("speaker");
+            if (!spk || !spk->get("pitch")) s.pitch = b.pitch;
+            else s.pitch = std::clamp(s.pitch, b.pitch * .78, b.pitch * 1.28);
+            if (!spk || !spk->get("tract")) s.tract = b.tract;
+            else s.tract = std::clamp(s.tract, b.tract * .88, b.tract * 1.14);
+            s.breath = std::max(s.breath, 0.09);
+            s.rate = std::clamp(s.rate * 1.05, 0.85, 1.25);
+
+            auto e = emotion(label(j, "emotion", "neutro"));
+            double k = number(j, "intensity", .7, 0, 1);
+            double pitch_st = std::clamp(e.pitch * k, -2.5, 2.2);
+            s.pitch = std::clamp(s.pitch * std::exp2(pitch_st / 12), b.pitch * .76, b.pitch * 1.32);
+            s.range *= 1 + (e.range - 1) * k * .8;
+            auto phrases = transcribe(gib, "pt", true);
+            auto track = speech_track(b, phrases, s, e.final * k, 1.0);
+            auto voice_seed = key(seed, "babble_nat");
+            auto plan = select_units(*bank, std::move(track), s, voice_seed, false);
+            pitch_wander(plan.f0, std::max(s.jitter, .12), voice_seed);
+            auto audio = perform(*bank, plan, sr);
+            // Warm tavern-room low-pass (4.2 kHz) makes background NPC chatter cozy and non-fatiguing.
+            const double alpha = 1.0 - std::exp(-6.283185307179586 * 4200.0 / double(sr));
+            double lp = 0.0;
+            for (double &v : audio) {
+                lp += alpha * (v - lp);
+                v = lp;
             }
             voice_highpass(audio, sr);
             return audio;
