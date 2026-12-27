@@ -32,6 +32,20 @@ typedef struct tt_bank tt_bank;
 TT_API tt_bank *tt_bank_new(int32_t frames, int32_t bands, const float *f0, const uint8_t *env, const uint8_t *ap);
 TT_API void tt_bank_free(tt_bank *bank);
 
+/* Install the decoded TVB2 "plan" JSON before sharing the bank with render threads.
+ * Returns 0 on success. Failure preserves the previous index. NULL and TVB1 banks have no plan. */
+TT_API int32_t tt_bank_set_plan(tt_bank *bank, const char *plan_json);
+TT_API int32_t tt_bank_has_plan(const tt_bank *bank);
+
+/* Compact UTF-8 JSON, mono float output at 8..192 kHz. Release with tt_free.
+ * Natural speech requires an indexed bank and text. Optional lang, emotion, intensity, speaker, seed.
+ * Singing requires lyrics. Optional lang, notes [{midi,beats}], tempo_bpm, vibrato_hz, vibrato_cents,
+ * speaker, seed. A NULL or unindexed bank selects Klatt. See tt_last_error on failure. */
+TT_API int32_t tt_render_speech_natural(const tt_bank *bank, const char *params_json,
+                                        int32_t sample_rate, float **out, int32_t *n_out);
+TT_API int32_t tt_render_singing(const tt_bank *bank, const char *params_json,
+                                 int32_t sample_rate, float **out, int32_t *n_out);
+
 /* rng.key(seed, label) or, with index >= 0, rng.key(seed, label, index). A Voice renders its i-th spoken layer
  * with tt_key(voice.seed, "spoken", i). */
 TT_API uint64_t tt_key(uint64_t seed, const char *label, int64_t index);

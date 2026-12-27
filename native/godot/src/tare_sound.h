@@ -35,6 +35,7 @@ public:
     String get_bank_name() const { return name_; }
     double get_tract() const { return tract_; }
     int64_t get_frames() const { return frames_; }
+    bool has_plan() const { return bank_ && tt_bank_has_plan(bank_) != 0; }
     const tt_bank *handle() const { return bank_; }
 };
 
@@ -73,6 +74,13 @@ public:
     Ref<AudioStreamWAV> render_babble(const Variant &params, int64_t sample_rate) const;
     PackedFloat32Array render_bark_samples(const Variant &params, int64_t sample_rate) const;
     Ref<AudioStreamWAV> render_bark(const Variant &params, int64_t sample_rate) const;
+    PackedFloat32Array render_speech_natural_samples(const String &bank_name, const Variant &params,
+                                                     int64_t sample_rate) const;
+    Ref<AudioStreamWAV> render_speech_natural(const String &bank_name, const Variant &params,
+                                              int64_t sample_rate) const;
+    PackedFloat32Array render_singing_samples(const String &bank_name, const Variant &params,
+                                              int64_t sample_rate) const;
+    Ref<AudioStreamWAV> render_singing(const String &bank_name, const Variant &params, int64_t sample_rate) const;
 };
 
 // Stateful block-streaming stereo ambient engine (wind, foliage, water, rain, fire, birds/danger, hearth, forge).

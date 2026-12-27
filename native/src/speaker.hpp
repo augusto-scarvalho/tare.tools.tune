@@ -61,7 +61,8 @@ struct Speaker {
 };
 
 template<class Render>
-int32_t render_compact(const char *json, int sr, float **out, int32_t *count, Render render) {
+int32_t render_compact(const char *json, int sr, float **out, int32_t *count, Render render,
+                       double target_peak = .89) {
     last_error.clear();
     if (out) *out = nullptr;
     if (count) *count = 0;
@@ -102,7 +103,7 @@ int32_t render_compact(const char *json, int sr, float **out, int32_t *count, Re
         require(peak > 0 && std::isfinite(peak), "invalid or silent render");
         auto *buf = static_cast<float *>(std::malloc(samples.size() * sizeof(float)));
         if (!buf) throw std::bad_alloc();
-        double scale = .89 / peak;
+        double scale = target_peak / peak;
         for (size_t i = 0; i < samples.size(); ++i) buf[i] = float(samples[i] * scale);
         *out = buf;
         *count = int32_t(samples.size());

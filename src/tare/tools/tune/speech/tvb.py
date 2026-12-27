@@ -13,7 +13,8 @@ each zlib-compressed (Godot: PackedByteArray.decompress(size, FileAccess.COMPRES
                                                                  each frame stored as its difference to the last
                   {"name": "ap",  "type": "uint8", ...}]}        frames x 5, aperiodicity x 255
 
-Only the frames go in: what renders a planned line (concat.Spoken). Planning stays in Python, with the labels.
+TVB1 contains only frames. TVB2 appends a compressed UTF-8 JSON "plan" section with labels and regressions.
+    python -m tare.tools.tune.speech.tvb pt/alex pt_alex_v2.tvb --v2
 """
 import json
 import struct
@@ -25,32 +26,50 @@ import numpy as np
 from . import concat
 
 MAGIC = b"TVB1"
+MAGIC_V2 = b"TVB2"
 
 
 def export(name: str, path: str | Path) -> Path:
+    return _export(name, path, 1)
+
+
+def export_v2(name: str, path: str | Path) -> Path:
+    return _export(name, path, 2)
+
+
+def _export(name: str, path: str | Path, version: int) -> Path:
     b = concat.bank(name)
     env = np.ascontiguousarray(b._env8, np.uint8)
     sections = {"f0": ("float32", np.ascontiguousarray(b.f0, "<f4")),         # stored as float16: exact
                 "env": ("uint8 delta", np.diff(env, axis=0, prepend=np.zeros((1, env.shape[1]), np.uint8))),
                 "ap": ("uint8", np.ascontiguousarray(np.round(b.ap * 255), np.uint8))}
-    packed = {k: zlib.compress(a.tobytes()) for k, (_t, a) in sections.items()}   # level 9: as small, slower
-    header = {"format": "tare.tools.tune.tvb", "version": 1, "name": b.name, "lang": b.meta["lang"],
+    if version == 2:
+        lang = b.meta["lang"]
+        real = concat.prosody(lang)
+        # Bank.intonation prefers a language model, if supplied. Its presence also changes phrase-final tunes.
+        plan = dict(b.meta, bands=int(env.shape[1]), phones=b.ph, accent=lang if lang in concat.ACCENTS else "",
+                    intonation=real.get("intonation") or b.meta.get("intonation"),
+                    real_prosody=bool(real), kinds=real.get("kinds", {}))
+        raw = json.dumps(plan, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        sections["plan"] = ("json", np.frombuffer(raw, np.uint8))
+    packed = {k: zlib.compress(a.tobytes()) for k, (_t, a) in sections.items()}
+    header = {"format": "tare.tools.tune.tvb", "version": version, "name": b.name, "lang": b.meta["lang"],
               "tract": b.tract, "pitch": b.pitch, "frames": len(b.f0), "bands": int(env.shape[1]), "ap_bands": 5,
               "sections": [{"name": k, "type": t, "size": a.nbytes, "packed": len(packed[k])}
                            for k, (t, a) in sections.items()]}
     head = json.dumps(header).encode("utf-8")
     path = Path(path)
     with open(path, "wb") as f:
-        f.write(MAGIC + struct.pack("<I", len(head)) + head)
+        f.write((MAGIC_V2 if version == 2 else MAGIC) + struct.pack("<I", len(head)) + head)
         for k in sections:
             f.write(packed[k])
     return path
 
 
-def read(path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
-    """(header, {"f0", "env" (decoded), "ap"}), as an engine would read it."""
+def read(path: str | Path) -> tuple[dict, dict[str, np.ndarray | dict]]:
+    """Return header and decoded sections (arrays, plus a plan dict for TVB2)."""
     data = Path(path).read_bytes()
-    if data[:4] != MAGIC:
+    if data[:4] not in (MAGIC, MAGIC_V2):
         raise ValueError(f"{path} is not a voice bank (.tvb)")
     (n,) = struct.unpack("<I", data[4:8])
     header, pos, out = json.loads(data[8:8 + n].decode("utf-8")), 8 + n, {}
@@ -58,10 +77,23 @@ def read(path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
     for s in header["sections"]:
         raw = zlib.decompress(data[pos:pos + s["packed"]])
         pos += s["packed"]
-        if s["type"] == "float32":
+        if s["name"] == "plan" and data[:4] == MAGIC_V2:
+            out["plan"] = json.loads(raw.decode("utf-8"))
+        elif s["type"] == "float32":
             out[s["name"]] = np.frombuffer(raw, "<f4")
         elif s["type"] == "uint8 delta":
             out[s["name"]] = np.cumsum(np.frombuffer(raw, np.uint8).reshape(frames, bands), axis=0, dtype=np.uint8)
         else:
             out[s["name"]] = np.frombuffer(raw, np.uint8).reshape(frames, -1)
     return header, out
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Export a native voice bank")
+    parser.add_argument("name")
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--v2", action="store_true", help="include the native planning index inputs")
+    args = parser.parse_args()
+    print((export_v2 if args.v2 else export)(args.name, args.path))

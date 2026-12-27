@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include <godot_cpp/classes/file_access.hpp>
@@ -53,6 +54,7 @@ void TareVoiceBank::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_bank_name"), &TareVoiceBank::get_bank_name);
     ClassDB::bind_method(D_METHOD("get_tract"), &TareVoiceBank::get_tract);
     ClassDB::bind_method(D_METHOD("get_frames"), &TareVoiceBank::get_frames);
+    ClassDB::bind_method(D_METHOD("has_plan"), &TareVoiceBank::has_plan);
 }
 
 TareVoiceBank::~TareVoiceBank() { tt_bank_free(bank_); }
@@ -60,7 +62,8 @@ TareVoiceBank::~TareVoiceBank() { tt_bank_free(bank_); }
 Error TareVoiceBank::load(const String &path) {
     Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
     ERR_FAIL_COND_V_MSG(f.is_null(), ERR_FILE_CANT_OPEN, String("Cannot open the voice bank ") + path);
-    ERR_FAIL_COND_V_MSG(f->get_buffer(4).get_string_from_ascii() != String("TVB1"), ERR_FILE_UNRECOGNIZED,
+    const String magic = f->get_buffer(4).get_string_from_ascii();
+    ERR_FAIL_COND_V_MSG(magic != String("TVB1") && magic != String("TVB2"), ERR_FILE_UNRECOGNIZED,
                         path + String(" is not a voice bank (.tvb)"));
     const uint32_t n = f->get_32();
     const Dictionary head = JSON::parse_string(f->get_buffer(n).get_string_from_utf8());
@@ -68,6 +71,7 @@ Error TareVoiceBank::load(const String &path) {
     const int64_t frames = head["frames"], bands = head["bands"];
     std::vector<float> f0;
     std::vector<uint8_t> env, ap;
+    std::string plan_json;
     const Array sections = head["sections"];
     for (int64_t i = 0; i < sections.size(); ++i) {
         const Dictionary s = sections[i];
@@ -85,13 +89,23 @@ Error TareVoiceBank::load(const String &path) {
                 for (int64_t k = bands; k < size; ++k) env[k] = static_cast<uint8_t>(env[k] + env[k - bands]);
         } else if (name == "ap") {
             ap.assign(p, p + size);
+        } else if (name == "plan") {
+            plan_json.assign(reinterpret_cast<const char *>(p), static_cast<size_t>(size));
         }
     }
     ERR_FAIL_COND_V_MSG(f0.empty() || env.empty() || ap.empty(), ERR_FILE_CORRUPT,
                         String("Missing frames in ") + path);
+    tt_bank *next = tt_bank_new(static_cast<int32_t>(frames), static_cast<int32_t>(bands), f0.data(), env.data(),
+                                ap.data());
+    ERR_FAIL_NULL_V_MSG(next, ERR_INVALID_DATA, String("Cannot use the voice bank ") + path);
+    if (!plan_json.empty()) {
+        if (tt_bank_set_plan(next, plan_json.c_str()) != 0) {
+            tt_bank_free(next);
+            ERR_FAIL_V_MSG(ERR_FILE_CORRUPT, String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+        }
+    }
     tt_bank_free(bank_);
-    bank_ = tt_bank_new(static_cast<int32_t>(frames), static_cast<int32_t>(bands), f0.data(), env.data(), ap.data());
-    ERR_FAIL_NULL_V_MSG(bank_, ERR_INVALID_DATA, String("Cannot use the voice bank ") + path);
+    bank_ = next;
     name_ = head["name"];
     tract_ = head.get("tract", 1.0);
     frames_ = frames;
@@ -137,6 +151,14 @@ void TareSound::_bind_methods() {
     ClassDB::bind_method(D_METHOD("render_bark_samples", "params", "sample_rate"),
                          &TareSound::render_bark_samples, DEFVAL(48000));
     ClassDB::bind_method(D_METHOD("render_bark", "params", "sample_rate"), &TareSound::render_bark, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_speech_natural_samples", "bank_name", "params", "sample_rate"),
+                         &TareSound::render_speech_natural_samples, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_speech_natural", "bank_name", "params", "sample_rate"),
+                         &TareSound::render_speech_natural, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_singing_samples", "bank_name", "params", "sample_rate"),
+                         &TareSound::render_singing_samples, DEFVAL(48000));
+    ClassDB::bind_method(D_METHOD("render_singing", "bank_name", "params", "sample_rate"),
+                         &TareSound::render_singing, DEFVAL(48000));
 }
 
 void TareSound::add_bank(const Ref<TareVoiceBank> &bank) {
@@ -227,6 +249,62 @@ PackedFloat32Array TareSound::render_bark_samples(const Variant &params, int64_t
 
 Ref<AudioStreamWAV> TareSound::render_bark(const Variant &params, int64_t sample_rate) const {
     return samples_to_wav(render_bark_samples(params, sample_rate), sample_rate, false);
+}
+
+PackedFloat32Array TareSound::render_speech_natural_samples(const String &bank_name, const Variant &params,
+                                                            int64_t sample_rate) const {
+    ERR_FAIL_COND_V_MSG(!banks_.has(bank_name), PackedFloat32Array(),
+                        String("Voice bank not loaded: ") + bank_name);
+    const Ref<TareVoiceBank> bank = banks_[bank_name];
+    ERR_FAIL_COND_V_MSG(bank.is_null() || !bank->has_plan(), PackedFloat32Array(),
+                        String("Voice bank has no TVB2 plan index: ") + bank_name);
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        PackedFloat32Array(), "Speech params must be JSON text or a Dictionary");
+    const CharString json = variant_to_json(params).utf8();
+    float *out = nullptr;
+    int32_t n = 0;
+    const int32_t status =
+        tt_render_speech_natural(bank->handle(), json.get_data(), static_cast<int32_t>(sample_rate), &out, &n);
+    ERR_FAIL_COND_V_MSG(status != 0, PackedFloat32Array(),
+                        String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+    PackedFloat32Array samples;
+    samples.resize(n);
+    std::memcpy(samples.ptrw(), out, static_cast<size_t>(n) * sizeof(float));
+    tt_free(out);
+    return samples;
+}
+
+Ref<AudioStreamWAV> TareSound::render_speech_natural(const String &bank_name, const Variant &params,
+                                                     int64_t sample_rate) const {
+    return samples_to_wav(render_speech_natural_samples(bank_name, params, sample_rate), sample_rate, false);
+}
+
+PackedFloat32Array TareSound::render_singing_samples(const String &bank_name, const Variant &params,
+                                                     int64_t sample_rate) const {
+    ERR_FAIL_COND_V_MSG(params.get_type() != Variant::STRING && params.get_type() != Variant::DICTIONARY,
+                        PackedFloat32Array(), "Singing params must be JSON text or a Dictionary");
+    const tt_bank *handle = nullptr;
+    if (!bank_name.is_empty() && banks_.has(bank_name)) {
+        const Ref<TareVoiceBank> bank = banks_[bank_name];
+        if (bank.is_valid() && bank->has_plan()) handle = bank->handle();
+    }
+    const CharString json = variant_to_json(params).utf8();
+    float *out = nullptr;
+    int32_t n = 0;
+    const int32_t status =
+        tt_render_singing(handle, json.get_data(), static_cast<int32_t>(sample_rate), &out, &n);
+    ERR_FAIL_COND_V_MSG(status != 0, PackedFloat32Array(),
+                        String("tare.tools.tune: ") + String::utf8(tt_last_error()));
+    PackedFloat32Array samples;
+    samples.resize(n);
+    std::memcpy(samples.ptrw(), out, static_cast<size_t>(n) * sizeof(float));
+    tt_free(out);
+    return samples;
+}
+
+Ref<AudioStreamWAV> TareSound::render_singing(const String &bank_name, const Variant &params,
+                                              int64_t sample_rate) const {
+    return samples_to_wav(render_singing_samples(bank_name, params, sample_rate), sample_rate, false);
 }
 
 // -- TareAmbientStream ---------------------------------------------------------------------------------------------
