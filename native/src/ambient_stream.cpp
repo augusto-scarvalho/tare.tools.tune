@@ -39,6 +39,8 @@ tt_ambient::tt_ambient(uint64_t seed, int sr)
     ember = pole(110);
     phase1 = random01(rng) * tau;
     phase2 = random01(rng) * tau;
+    water_lfo_l = random01(rng) * tau;
+    water_lfo_r = random01(rng) * tau;
     cricket[0].wait = .25f + .5f * random01(bird_rng);
     cricket[1].wait = .75f + .6f * random01(bird_rng);
     cricket[0].pan = -.38f;
@@ -71,9 +73,10 @@ inline void tt_ambient::Modes::mix(float &l, float &r, const Levels &levels) {
     }
     const auto &p = levels.value;
     float mug = p[TavernClink] * (y[10] + .62f * y[11]);
-    l = l * p[Water] + p[Fire] * left[4] * y[4] + p[Room] * left[7] * y[7]
+    // Keep water bubble modes whisper-quiet (flow turbulence carries running water, never modem pings).
+    l = l * p[Water] * .18f + p[Fire] * left[4] * y[4] + p[Room] * left[7] * y[7]
         + p[Lava] * left[9] * y[9] + left[10] * mug;
-    r = r * p[Water] + p[Fire] * right[4] * y[4] + p[Room] * right[7] * y[7]
+    r = r * p[Water] * .18f + p[Fire] * right[4] * y[4] + p[Room] * right[7] * y[7]
         + p[Lava] * right[9] * y[9] + right[10] * mug;
 }
 
@@ -144,10 +147,11 @@ inline void tt_ambient::Anvil::render(float noise, float &out_l, float &out_r, f
         click = impact_env * (impact_lp - impact_bp);
         impact_env *= impact_decay;
     }
-    // Gentle warm saturation glues steel modes + oak thud + impact transient into a heavy forge strike.
-    float raw = (ring + thud + click) * 1.45f;
-    float shaped = raw / (1.f + 0.55f * std::abs(raw));
-    float s = forge_lvl * 0.55f * shaped;
+    // Gentle warm saturation glues steel modes + oak thud + impact transient into a heavy forge strike
+    // without ducking or pumping the background hearth.
+    float raw = (ring + thud + click) * 1.35f;
+    float shaped = raw / (1.f + 0.45f * std::abs(raw));
+    float s = forge_lvl * 0.44f * shaped;
     out_l += pan_l * s;
     out_r += pan_r * s;
 }
@@ -290,8 +294,12 @@ void tt_ambient::control() {
     }
     phase1 += dt * tau * .137f;
     phase2 += dt * tau * .317f;
+    water_lfo_l += dt * tau * .41f;
+    water_lfo_r += dt * tau * .53f;
     if (phase1 >= tau) phase1 -= tau;
     if (phase2 >= tau) phase2 -= tau;
+    if (water_lfo_l >= tau) water_lfo_l -= tau;
+    if (water_lfo_r >= tau) water_lfo_r -= tau;
     float swell = .5f + .32f * std::sin(phase1) + .18f * std::sin(phase2);
     whistle_freq = 2 * std::sin(.5f * tau * (600 + 450 * swell) / rate);
     ramp(Body, p[Wind] * (.56f + (.25f + .68f * p[Gust]) * swell));
@@ -299,13 +307,21 @@ void tt_ambient::control() {
     flutter *= std::exp(-dt * 33);
     if (u() < dt * (3 + 12 * swell)) flutter += .5f * u();
     ramp(Rustle, p[Leaves] * (.065f + .13f * swell + .14f * flutter));
-    ramp(Flow, p[Water] * (.144f + .025f * std::sin(phase2)));
+    ramp(Flow, p[Water] * (.195f + .035f * std::sin(phase2)));
     ramp(Shower, p[Rain] * .138f);
-    ramp(Hearth, p[Fire] * (.68f + .17f * std::sin(phase2 * 3)));
+    ramp(Hearth, p[Fire] * (.64f + .14f * std::sin(phase2 * 2.4f)));
     ramp(Wood, p[Room] * .26f);
-    water_rate = (20 + 55 * p[Water]) / rate;
+    // Rare, subtle micro-bubbles only (3-9/sec) instead of 40-75/sec dial-up-like sine pings.
+    water_rate = (3.f + 6.f * p[Water]) / rate;
     rain_rate = (180 + 650 * p[Rain]) / rate;
     fire_rate = (2 + 6 * p[Fire]) / rate;
+    // Independent organic lap/ripple modulation on L/R water channels.
+    for (int i = 0; i < 2; ++i) {
+        channel[i].flow_env *= std::exp(-dt * 5.5f);
+        if (p[Water] > 1e-4f && u() < dt * (2.2f + 3.5f * p[Water])) {
+            channel[i].flow_env = std::min(1.f, channel[i].flow_env + .28f + .35f * u());
+        }
+    }
 
     rumble_time += dt;
     if (rumble_time > 5) rumble_time = -5 - 13 * u();
@@ -316,43 +332,57 @@ void tt_ambient::control() {
         modes.start(7, 1850 + 1100 * u(), .075f, .044f, .35f, rate);
         clink_time = -3 - 6 * u();
     }
-    // Realistic blacksmith rhythm: bellows breath -> heavy hot-iron hammer blows ->
-    // occasional light resting tap on the bare horn -> periodic quench hiss in water/oil tub.
+    // Realistic blacksmith rhythm: hearth stays completely steady during hammering (never ducks or stops
+    // on impacts). A gentle bellows puff only happens occasionally during the long reheat pause between
+    // hammer batches, never synchronously between individual strikes.
     if (p[Forge] > 1e-4f) {
         forge_time += dt;
-        ramp(Breath, p[Forge] * .34f * smooth(2.6f * (forge_time + 1.15f)) * smooth(-1.8f * forge_time));
         if (forge_time >= 0) {
             if (!strikes) strikes = 3 + int(u() * 3); // 3 to 5 strikes per heat
-            bool tap = (strikes == 1 && u() < 0.65f); // classic final resting tap on the bare anvil face
+            bool tap = (strikes == 1 && u() < 0.65f); // light resting tap on the bare anvil face
             float f0 = tap ? (960.f + 55.f * u()) : (760.f + 42.f * u());
             float accent = tap ? (0.46f + 0.12f * u()) : (0.86f + 0.24f * u());
             anvil.strike(f0, accent, !tap, -.30f + .08f * (u() - .5f), rate, rng);
-            strike = tap ? .12f : .34f;
+            strike = tap ? .09f : .22f;
             --strikes;
             if (strikes > 0) {
                 forge_time = -(tap ? .38f : (.58f + .18f * u()));
             } else {
                 ++forge_batches;
-                if (forge_batches >= 2 && u() < 0.65f) {
+                if (forge_batches >= 2 && u() < 0.55f) {
                     quench_time = 0.f;
                     forge_batches = 0;
-                    forge_time = -2.6f - 2.2f * u();
+                    forge_time = -2.9f - 2.2f * u();
                 } else {
-                    forge_time = -2.2f - 2.6f * u();
+                    if (u() < 0.45f) bellows_time = 0.f;
+                    forge_time = -2.6f - 2.6f * u();
                 }
             }
         }
+        float b = 0.f;
+        if (bellows_time >= 0.f) {
+            bellows_time += dt;
+            if (bellows_time < 1.35f) {
+                // Soft, low warm air swell while reheating iron in the coals (never during strikes).
+                b = p[Forge] * 0.11f * smooth(bellows_time / 0.35f) * smooth((1.35f - bellows_time) / 0.55f);
+            } else {
+                bellows_time = -1.f;
+            }
+        }
+        ramp(Breath, b);
         float q = 0.f;
         if (quench_time >= 0.f) {
             quench_time += dt;
-            if (quench_time < 0.85f) {
-                q = p[Forge] * 0.24f * smooth(quench_time / 0.04f) * smooth((0.85f - quench_time) / 0.55f);
+            if (quench_time < 0.75f) {
+                q = p[Forge] * 0.16f * smooth(quench_time / 0.05f) * smooth((0.75f - quench_time) / 0.50f);
             } else {
                 quench_time = -1.f;
             }
         }
         ramp(QuenchG, q);
     } else {
+        bellows_time = -1.f;
+        quench_time = -1.f;
         ramp(Breath, 0.f);
         ramp(QuenchG, 0.f);
     }
@@ -439,11 +469,11 @@ void tt_ambient::render(float *out, int frames) {
         --remaining;
         for (int i = 0; i < Gains; ++i) gain[i] += step[i];
 
-        // Bernoulli trials at audio rate approximate independent Poisson arrivals.
+        // Subtle, ultra-short micro-bubbles for running water (decay 4-7 ms, never tonal modem pings).
         if (u() < water_rate) {
             float f = u(), pan = u() - .5f;
-            float amp = .021f + .034f * u(), decay = .009f + .013f * u();
-            modes.start(bubble, 450 + 1950 * f * f, decay, amp, pan, rate);
+            float amp = .012f + .018f * u(), decay = .0038f + .0035f * u();
+            modes.start(bubble, 380.f + 850.f * f * f, decay, amp, pan, rate);
             bubble = (bubble + 1) % 4;
         }
         if (u() < fire_rate) {
@@ -517,18 +547,23 @@ void tt_ambient::render(float *out, int frames) {
             float air_band = lp(c.high, x, air) - c.mid;
             float stream = lp(c.wet, y, air);
             float bed = lp(c.fire, y, ember);
-            float water = stream - lp(c.room, stream, mid);
+            // Natural turbulent stream/sewer flow: warm low body + gently rippling mid-band current,
+            // modulated independently L/R (zero metallic/modem tonal artifacts).
+            float w_low = lp(c.flow_lp, stream, low);
+            float w_mid = lp(c.flow_hp, stream, mid) - w_low;
+            float w_lfo = 0.80f + 0.20f * std::sin(i ? water_lfo_r : water_lfo_l) + 0.35f * c.flow_env;
+            float water = (0.52f * w_low + 0.65f * w_mid) * w_lfo + 0.22f * (stream - lp(c.room, stream, mid));
             float rain = lp(c.rain, .5f * (x + y), rain_lp);
             float mix = center + (i ? r : l) + bird * gain[SongL + i]
                       + ck_sig * gain[CricketL + i] + dread_sig * gain[DreadG]
                       + gain[Body] * .43f * body + gain[Rustle] * (leaf + .37f * air_band)
-                      + gain[Flow] * (water + .42f * c.room) + gain[Shower] * (rain + .48f * c.mid)
+                      + gain[Flow] * water + gain[Shower] * (rain + .48f * c.mid)
                       + gain[Hearth] * (bed + crackle * (stream - c.room))
                       + gain[SteamG] * (air_band + .45f * leaf)
                       + gain[QuenchG] * (air_band + .85f * leaf)
                       + gain[LavaG] * bed
                       + level.value[Forge] * strike * leaf + gain[Wood] * (body + .35f * c.room)
-                      + gain[Breath] * (leaf + .5f * body) * (i ? .73f : 1.f);
+                      + gain[Breath] * (.65f * body + .35f * leaf) * (i ? .78f : 1.f);
             // Round overlapping impulses before the room filter. Bound the
             // remaining slew even for coincident close drops at full gain.
             float warm = lp(c.soft, mix, rain_lp);

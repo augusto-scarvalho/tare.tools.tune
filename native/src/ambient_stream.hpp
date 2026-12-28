@@ -22,8 +22,9 @@ struct tt_ambient {
     uint64_t rng, bird_rng;
     float phase1 = 0, phase2 = 0, rumble_time = -2, forge_time = -1, clink_time = -3;
     float drip_time = -.8f, lava_time = -.8f, mug_time = -2.2f;
-    float quench_time = -1.f;
+    float quench_time = -1.f, bellows_time = -1.f;
     float dread_p1 = 0, dread_p2 = 0;
+    float water_lfo_l = 0, water_lfo_r = 0;
     int strikes = 0, forge_batches = 0;
     float flutter = 0, crackle = 0, strike = 0, water_rate = 0, rain_rate = 0, fire_rate = 0;
     float low, mid, air, rain_lp, bass, deep, ember;
@@ -31,6 +32,7 @@ struct tt_ambient {
     float brown = 0, sub = 0, roll = 0;
     struct Channel {
         float wind = 0, mid = 0, high = 0, wet = 0, rain = 0, fire = 0, room = 0, soft = 0, out = 0, last = 0;
+        float flow_lp = 0, flow_hp = 0, flow_env = 0;
     } channel[2];
 
     // Damped sinusoidal modes: 0..3 water bubbles, 4 fire pop, 5..6 unused/reserved, 7 crowd clink,
