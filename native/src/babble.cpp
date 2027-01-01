@@ -139,6 +139,24 @@ void intonation(const Phrase &phrase, const Speaker &s, bool english, double fin
     }
 }
 
+struct BabbleCommon {
+    bool english;
+    std::string text;
+    Emotion emo;
+    double intensity;
+};
+
+BabbleCommon parse_babble_common(const Json &params) {
+    const auto lang = label(params, "lang", "pt");
+    const bool english = (lang == "en");
+    require(english || lang == "pt", "unknown language");
+    const auto text = label(params, "text");
+    require(text.size() <= 4096, "text too long");
+    const auto emo = emotion(label(params, "emotion", "neutro"));
+    const double intensity = number(params, "intensity", .8, 0, 1);
+    return {english, text, emo, intensity};
+}
+
 }  // namespace
 
 SpeechProgram plan_babble(const Json &params, Speaker s, uint64_t seed) {
@@ -146,10 +164,10 @@ SpeechProgram plan_babble(const Json &params, Speaker s, uint64_t seed) {
     const bool english = lang == "en", animalese = style == "animalese", mumble = style == "mumble";
     require(english || lang == "pt","unknown language");
     require(animalese || mumble || style == "gibberish","unknown babble style");
-    const auto text = label(params,"text");
-    require(text.size() <= 4096, "text too long");
-    const auto e = emotion(label(params,"emotion","neutro"));
-    const double k = number(params,"intensity",.8,0,1);
+    const auto common = parse_babble_common(params);
+    const auto &text = common.text;
+    const auto &e = common.emo;
+    const double k = common.intensity;
     s.pitch = std::round(s.pitch*std::exp2(e.pitch*k/12)*100)/100;
     s.range *= 1+(e.range-1)*k;
     s.rate *= 1+(e.rate-1)*k;
@@ -232,12 +250,11 @@ struct RetroBiquad {
 std::vector<double> render_retro_babble(const tune::Json &params, tune::Speaker s, uint64_t seed, int sr,
                                         const std::string &style) {
     using namespace tune;
-    const auto lang = label(params, "lang", "en");
-    const bool english = (lang != "pt");
-    const auto text = label(params, "text");
-    require(text.size() <= 4096, "text too long");
-    const auto e = emotion(label(params, "emotion", "neutro"));
-    const double k = number(params, "intensity", .75, 0, 1);
+    const auto common = parse_babble_common(params);
+    const bool english = common.english;
+    const auto &text = common.text;
+    const auto &e = common.emo;
+    const double k = common.intensity;
 
     auto parts = phrases(text, english, false, seed);
     // Count total syllables and cap cleanly so long lines stay snappy & charming in gameplay.

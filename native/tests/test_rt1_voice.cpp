@@ -125,6 +125,32 @@ void babble(const Path &dir) {
         int32_t n = 1;
         check(tt_render_babble(j,sr,&p,&n) && *tt_last_error() && !p && !n,"invalid babble accepted");
     }
+    // Retro styles follow the same tt_render_babble contract (default lang="pt", intensity=0.8, reject invalid lang).
+    for (const std::string style : {"retro_jrpg", "celeste", "banjo", "animalese_retro"}) {
+        const std::string def_lang = R"({"text":"Saúde, viajante!","style":")" + style + R"("})";
+        const std::string exp_pt = R"({"text":"Saúde, viajante!","lang":"pt","style":")" + style + R"("})";
+        const std::string exp_en = R"({"text":"Saúde, viajante!","lang":"en","style":")" + style + R"("})";
+        const auto v_def = test(nullptr, def_lang.c_str());
+        const auto v_pt = test(nullptr, exp_pt.c_str());
+        const auto v_en = test(nullptr, exp_en.c_str());
+        check(v_def == v_pt, "retro default lang must match explicit pt");
+        check(v_pt != v_en, "retro en must differ from pt");
+        const std::string def_int = R"({"text":"Saúde, viajante!","emotion":"alegria","style":")" + style + R"("})";
+        const std::string exp_int = R"({"text":"Saúde, viajante!","emotion":"alegria","intensity":0.8,"style":")" + style + R"("})";
+        check(test(nullptr, def_int.c_str()) == test(nullptr, exp_int.c_str()), "retro default intensity must be 0.8");
+    }
+    for (auto j : {R"({"text":"a","lang":"fr","style":"retro_jrpg"})",
+                   R"({"text":"a","lang":"pr","style":"celeste"})",
+                   R"({"text":"a","lang":"es","style":"banjo"})",
+                   R"({"text":"a","lang":"de","style":"animalese_retro"})",
+                   R"({"text":"!","style":"retro_jrpg"})",
+                   R"({"text":"x","emotion":"bad","style":"retro_jrpg"})",
+                   R"({"text":"x","intensity":1.1,"style":"retro_jrpg"})",
+                   R"({"text":"x","speaker":{"rate":0},"style":"retro_jrpg"})"}) {
+        float *p = nullptr;
+        int32_t n = 1;
+        check(tt_render_babble(j,sr,&p,&n) && *tt_last_error() && !p && !n,"invalid retro babble accepted");
+    }
 }
 
 void barks(const Path &dir) {
