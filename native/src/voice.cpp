@@ -796,28 +796,43 @@ int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *cons
         const Json *seed_v = voice.get("seed");
         const uint64_t seed = !seed_v ? 0 : seed_v->integer ? seed_v->whole : static_cast<uint64_t>(seed_v->num);
 
-        std::vector<std::pair<long long, Vec>> parts;
+        constexpr double MAX_VOICE_SAMPLES = 24000000.0;
+        constexpr std::size_t MAX_VOICE_SAMPLES_SZ = 24000000;
+        std::vector<std::pair<std::size_t, Vec>> parts;
         double duration = 0.0;
-        const auto start = [&](const Spec &e) { return static_cast<long long>(e.num("start", 0) * sr); };
+        const auto check_timeline = [&](const char *kind, double at, double dur) -> std::size_t {
+            if (!std::isfinite(at) || !std::isfinite(dur) || at < 0.0 || dur < 0.0 ||
+                at * sr > MAX_VOICE_SAMPLES || !std::isfinite(at + dur) || (at + dur) * sr > MAX_VOICE_SAMPLES)
+                throw std::runtime_error(std::string("invalid ") + kind + " timeline");
+            return static_cast<std::size_t>(at * sr);
+        };
+        const auto push_part = [&](const char *kind, std::size_t offset, Vec &&y) {
+            if (offset > MAX_VOICE_SAMPLES_SZ || y.size() > MAX_VOICE_SAMPLES_SZ - offset)
+                throw std::runtime_error(std::string("invalid ") + kind + " timeline");
+            parts.emplace_back(offset, std::move(y));
+        };
         const auto& syllables = voice.list("syllables");
         for (std::size_t i = 0; i < syllables.size(); ++i) {
             const Spec s{syllables[i]};
-            parts.emplace_back(start(s), syllable(s, sr, key(seed, "syllable", static_cast<uint64_t>(i))));
-            duration = std::max(duration, s.num("start", 0) + s.num("dur", 0));
+            const double at = s.num("start", 0), dur = s.num("dur", 0);
+            const std::size_t offset = check_timeline("syllable", at, dur);
+            push_part("syllable", offset, syllable(s, sr, key(seed, "syllable", static_cast<uint64_t>(i))));
+            duration = std::max(duration, at + dur);
         }
         const auto &speech = voice.list("speech");
         for (std::size_t i = 0; i < speech.size(); ++i) {
             const Spec s{speech[i]};
             const SpeechProgram program = read_speech(s.j);
             const double at = s.num("start", 0);
-            if (at < 0 || (at + program.duration()) * sr > 24000000)
-                throw std::runtime_error("invalid speech timeline");
-            parts.emplace_back(start(s), render_speech(program, sr, key(seed, "speech", static_cast<uint64_t>(i))));
+            const std::size_t offset = check_timeline("speech", at, program.duration());
+            push_part("speech", offset, render_speech(program, sr, key(seed, "speech", static_cast<uint64_t>(i))));
             duration = std::max(duration, at + program.duration());
         }
         const auto &spoken = voice.list("spoken");
         for (std::size_t i = 0; i < spoken.size(); ++i) {
             const Spec s{spoken[i]};
+            const double at = s.num("start", 0);
+            const std::size_t offset = check_timeline("spoken", at, 0.0);
             const std::string name = s.j.text("bank", "");
             const tt_bank *bank = nullptr;
             for (int32_t b = 0; b < n_banks; ++b)
@@ -830,7 +845,13 @@ int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *cons
             const Vec f0 = s.tuple("f0", {}), joins_d = s.tuple("joins", {});
             Vec flat;
             double frames = 0;
-            for (const Vec &p : pieces) flat.insert(flat.end(), p.begin(), p.end()), frames += p.at(2);
+            for (const Vec &p : pieces) {
+                const double count = p.at(2);
+                if (!std::isfinite(count) || count < 0.0)
+                    throw std::runtime_error("invalid spoken timeline");
+                flat.insert(flat.end(), p.begin(), p.end()), frames += count;
+            }
+            check_timeline("spoken", at, frames * 0.005);
             std::vector<int32_t> joins;
             for (double j : joins_d) joins.push_back(static_cast<int32_t>(j));
             double *y = nullptr;
@@ -841,25 +862,32 @@ int32_t tt_render_voice(const char *json, const char *knobs, const tt_bank *cons
                                  s.num("sub", 0), s.num("gain", 1),
                                  key(seed, "spoken", static_cast<uint64_t>(i)), sr, &y, &ny) != 0)
                 throw std::runtime_error("cannot render spoken layer " + std::to_string(i));
-            parts.emplace_back(start(s), Vec(y, y + ny));
+            if (ny < 0 || offset > MAX_VOICE_SAMPLES_SZ || static_cast<std::size_t>(ny) > MAX_VOICE_SAMPLES_SZ - offset) {
+                tt_free(y);
+                throw std::runtime_error("invalid spoken timeline");
+            }
+            Vec rendered(y, y + ny);
             tt_free(y);
-            duration = std::max(duration, s.num("start", 0) + frames * 0.005);
+            push_part("spoken", offset, std::move(rendered));
+            duration = std::max(duration, at + frames * 0.005);
         }
         for (const char *name : {"modal", "noise", "scatter"}) {
             const auto &layers = voice.list(name);
             for (std::size_t i = 0; i < layers.size(); ++i) {
                 const Spec e{layers[i]};
+                const double at = e.num("start", 0), dur = e.num("dur", 0);
+                const std::size_t offset = check_timeline(name, at, dur);
                 const uint64_t k = key(seed, name, static_cast<uint64_t>(i));
-                parts.emplace_back(start(e), name[0] == 'm'   ? modal(e, sr, k)
-                                             : name[0] == 'n' ? noise_band(e, sr, k)
-                                                              : scatter(e, sr, k));
-                duration = std::max(duration, e.num("start", 0) + e.num("dur", 0));
+                push_part(name, offset, name[0] == 'm'   ? modal(e, sr, k)
+                                      : name[0] == 'n' ? noise_band(e, sr, k)
+                                                       : scatter(e, sr, k));
+                duration = std::max(duration, at + dur);
             }
         }
         if (parts.empty()) throw std::runtime_error("the voice has no layers");
 
         std::size_t length = 0;
-        for (const auto &[at, y] : parts) length = std::max(length, static_cast<std::size_t>(at) + y.size());
+        for (const auto &[at, y] : parts) length = std::max(length, at + y.size());
         Vec x(length, 0.0);
         for (const auto &[at, y] : parts)
             for (std::size_t i = 0; i < y.size(); ++i) x[at + i] += y[i];

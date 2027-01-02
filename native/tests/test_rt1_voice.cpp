@@ -95,6 +95,25 @@ void parity(const Path &dir) {
           == 1 && *tt_last_error(),"missing frame tracks");
     check(tt_render_voice(R"({"chips":[{}]})",nullptr,nullptr,nullptr,0,sr,&data,&count)
           == 4 && *tt_last_error(),"unsupported layer status");
+    for (const char *bad : {
+        R"({"syllables":[{"start":-0.5,"dur":0.1,"source":"sine","pitch":[[0,220]]}]})",
+        R"({"speech":[{"start":-0.5,"frames":{"f0":[120]}}]})",
+        R"({"spoken":[{"start":-0.5,"bank":"missing/bank","pieces":[]}]})",
+        R"({"modal":[{"start":-0.5,"dur":0.1,"modes":[[440,0.1,1]]}]})",
+        R"({"noise":[{"start":-0.5,"dur":0.1,"freq":[[0,500]]}]})",
+        R"({"scatter":[{"start":-0.5,"dur":0.1,"rate":[[0,5],[1,5]]}]})",
+        R"({"syllables":[{"start":1000.0,"dur":0.1,"source":"sine","pitch":[[0,220]]}]})",
+        R"({"modal":[{"start":1000.0,"dur":0.1,"modes":[[440,0.1,1]]}]})",
+        R"({"noise":[{"start":1000.0,"dur":0.1,"freq":[[0,500]]}]})",
+        R"({"scatter":[{"start":1000.0,"dur":0.1,"rate":[[0,5],[1,5]]}]})",
+    }) {
+        check(tt_render_voice(bad,nullptr,nullptr,nullptr,0,sr,&data,&count) == 1 && *tt_last_error(),
+              "invalid layer timeline accepted");
+    }
+    check(tt_render_voice(R"({"modal":[{"start":0.05,"dur":0.1,"modes":[[440,0.1,1]]}]})",
+                          nullptr,nullptr,nullptr,0,sr,&data,&count) == 0 && data && count > 0,
+          "valid modal start rejected");
+    tt_free(data);
 }
 
 void babble(const Path &dir) {

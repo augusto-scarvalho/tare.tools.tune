@@ -255,3 +255,46 @@ def test_what_it_cannot_render_it_says(lib):
     assert native_voice(lib, Voice(modal=[Modal(0, 0.1, [(440, 0.1, 1, 9)])]), 48000)[0] == 0   # extra numbers: fine
     status, why = native_voice(lib, b'{"noise": [{"start": 0, "dur": 0.1, "freq": [[0, 500]], "wobble": [1]}]}', 48000)
     assert status == 1 and "wobble" in why
+
+
+@built
+def test_rejects_invalid_layer_timelines(lib, banks):
+    valid_spoken = VOICES[0].voice("Oi!", "pt").to_dict()["spoken"][0]
+    valid_speech = Speaker.preset("deep").voice("Oi!", "pt").to_dict()["speech"][0]
+    neg_start_specs = [
+        {"syllables": [{"start": -0.5, "dur": 0.1, "source": "sine", "pitch": [[0, 220]]}]},
+        {"speech": [{**valid_speech, "start": -0.5}]},
+        {"spoken": [{**valid_spoken, "start": -0.5}]},
+        {"spoken": [{"start": -0.5, "bank": "missing/bank", "pieces": []}]},
+        {"modal": [{"start": -0.5, "dur": 0.1, "modes": [[440, 0.1, 1]]}]},
+        {"noise": [{"start": -0.5, "dur": 0.1, "freq": [[0, 500]]}]},
+        {"scatter": [{"start": -0.5, "dur": 0.1, "rate": [[0, 5], [1, 5]]}]},
+    ]
+    for spec in neg_start_specs:
+        status, why = native_voice(lib, json.dumps(spec).encode(), 48000, banks)
+        assert status == 1 and "timeline" in why, (spec, status, why)
+
+    neg_dur_specs = [
+        {"syllables": [{"start": 0.0, "dur": -0.1, "source": "sine", "pitch": [[0, 220]]}]},
+        {"modal": [{"start": 0.0, "dur": -0.1, "modes": [[440, 0.1, 1]]}]},
+        {"noise": [{"start": 0.0, "dur": -0.1, "freq": [[0, 500]]}]},
+        {"scatter": [{"start": 0.0, "dur": -0.1, "rate": [[0, 5], [1, 5]]}]},
+    ]
+    for spec in neg_dur_specs:
+        status, why = native_voice(lib, json.dumps(spec).encode(), 48000, banks)
+        assert status == 1 and "timeline" in why, (spec, status, why)
+
+    huge_start_specs = [
+        {"syllables": [{"start": 1000.0, "dur": 0.1, "source": "sine", "pitch": [[0, 220]]}]},
+        {"speech": [{**valid_speech, "start": 1000.0}]},
+        {"spoken": [{**valid_spoken, "start": 1000.0}]},
+        {"modal": [{"start": 1000.0, "dur": 0.1, "modes": [[440, 0.1, 1]]}]},
+        {"noise": [{"start": 1000.0, "dur": 0.1, "freq": [[0, 500]]}]},
+        {"scatter": [{"start": 1000.0, "dur": 0.1, "rate": [[0, 5], [1, 5]]}]},
+    ]
+    for spec in huge_start_specs:
+        status, why = native_voice(lib, json.dumps(spec).encode(), 48000, banks)
+        assert status == 1 and "timeline" in why, (spec, status, why)
+
+    status, audio = native_voice(lib, json.dumps({"modal": [{"start": 0.05, "dur": 0.1, "modes": [[440, 0.1, 1]]}]}).encode(), 48000)
+    assert status == 0 and len(audio) > 0 and np.all(np.isfinite(audio))
